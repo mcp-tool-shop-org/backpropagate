@@ -491,6 +491,29 @@ class BackpropLauncher {
 }
 """
 
+# backprop-launcher.exe never creates a window (errors go to Console.Error,
+# not a MessageBox), so DPI-awareness has no functional effect on it — but
+# WACK's "DPI awareness" check flags any packaged EXE with no DPI
+# declaration at all (no embedded application manifest, no
+# SetProcessDpiAwarenessContext call), regardless of whether it draws UI.
+# csc.exe (already the only external tool stage_launcher needs) can embed
+# this as the exe's native Win32 manifest resource via /win32manifest, with
+# no extra compiler: PerMonitorV2 for Windows 10 1703+, falling back to the
+# older per-process dpiAware flag on anything earlier.
+_LAUNCHER_WIN32_MANIFEST = """<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity version="1.0.0.0" name="backprop-launcher"/>
+  <asmv3:application xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
+    <asmv3:windowsSettings xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">
+      <dpiAware>true/PM</dpiAware>
+    </asmv3:windowsSettings>
+    <asmv3:windowsSettings xmlns="http://schemas.microsoft.com/SMI/2017/WindowsSettings">
+      <dpiAwareness>PerMonitorV2, PerMonitor</dpiAwareness>
+    </asmv3:windowsSettings>
+  </asmv3:application>
+</assembly>
+"""
+
 _PTH = "python312.zip\n.\nLib\\site-packages\nimport site\n"
 
 _SITECUSTOMIZE = '''"""backpropagate MSIX site bootstrap (runs at interpreter start via site).
@@ -776,6 +799,100 @@ def stage_store_edition_marker(python_home: Path) -> Path:
     return dest
 
 
+# Directory names pruned from staged site-packages. Deliberately "tests"
+# ONLY, never "testing": numpy.testing and torch.testing are public,
+# documented, runtime-importable subpackages (e.g. numpy.testing.assert_*,
+# torch.testing.assert_close) that scipy/transformers/backpropagate's own
+# non-test code may import outside of pytest, so a blanket "tests or
+# testing" sweep would risk breaking those imports. "tests" directories, by
+# contrast, are each upstream project's OWN pytest suite + fixtures --
+# nothing in the installed package's runtime import graph reaches into its
+# own tests/ dir. This is exactly what WACK's "Archive files usage" check
+# flagged: numpy/random/tests/data/*.pkl.gz and
+# networkx/algorithms/flow/tests/*.bz2 both live inside a dir named "tests".
+# networkx/generators/atlas.dat.gz is NOT under tests/ (it is under
+# generators/, and networkx.generators.atlas.graph_atlas_g() reads it at
+# runtime) -- never touched. dateutil/zoneinfo/dateutil-zoneinfo.tar.gz is
+# likewise never under a "tests" dir (it is the runtime timezone database
+# dateutil.tz loads) -- never touched either.
+_PRUNED_SITE_PACKAGES_DIRNAMES = frozenset({"tests"})
+
+
+def _prune_site_packages_tests(site_packages: Path) -> dict:
+    """Remove bundled ``tests/`` directories from staged site-packages.
+
+    Each match is a package's own pytest suite, never imported by that
+    package's runtime code (if it were, the staged interpreter's later
+    gates -- gate_torch's torch import, gate_gguf_export's transformers/
+    torch/sentencepiece import chain -- would fail after this prune ran,
+    which is the regression this relies on catching). ``rglob`` walks the
+    whole staged tree once, so vendored/nested copies are pruned too; a
+    parent directory removed earlier in the (sorted) walk simply makes its
+    now-gone children's entries no-ops below.
+    """
+    removed: list[str] = []
+    bytes_freed = 0
+    if site_packages.is_dir():
+        for dirpath in sorted(site_packages.rglob("tests")):
+            if dirpath.name not in _PRUNED_SITE_PACKAGES_DIRNAMES or not dirpath.is_dir():
+                continue
+            bytes_freed += sum(f.stat().st_size for f in dirpath.rglob("*") if f.is_file())
+            removed.append(str(dirpath.relative_to(site_packages)))
+            shutil.rmtree(dirpath)
+    _log(f"site-packages: pruned {len(removed)} tests/ dirs ({bytes_freed / 1024**2:.1f} MiB)")
+    return {"removed_dirs": len(removed), "bytes_freed": bytes_freed}
+
+
+# Console-script .exe shims uv/pip writes under App/python/Scripts for every
+# installed dependency's [project.scripts] entry point. backpropagate's
+# packaged app never execs any of them -- the AppxManifest's Application
+# and the backprop-launcher.exe alias both always run
+# `python.exe -m backpropagate ...` directly (see _MANIFEST_TEMPLATE's
+# uap10:Parameters and _LAUNCHER_CS) -- so WACK's "Archive files usage"
+# check flags them as unexplained executables. backprop.exe/
+# backpropagate.exe (backpropagate's OWN entry points, same name as the App
+# Execution Alias) are deliberately kept: a sideloaded user poking around
+# App\python\Scripts and running the CLI directly is a real, supported path,
+# and they are ours to support. Anything not in this known-unused list is
+# also left alone -- an unrecognized future dependency's shim is kept rather
+# than silently deleted.
+_PRUNED_SCRIPTS_EXE = frozenset({
+    "httpx.exe",
+    "typer.exe",
+    "torchrun.exe",
+    "accelerate.exe",
+    "accelerate-config.exe",
+    "accelerate-estimate-memory.exe",
+    "accelerate-launch.exe",
+    "accelerate-merge-weights.exe",
+    "reflex.exe",
+    "huggingface-cli.exe",
+    "tqdm.exe",
+    "transformers-cli.exe",
+    "datasets-cli.exe",
+    "normalizer.exe",
+    "f2py.exe",
+})
+
+
+def _prune_unused_python_scripts(python_home: Path) -> dict:
+    """Remove the known-unused third-party console-script shims.
+
+    ``python_home`` is the staged ``App/python`` dir; the shims live in its
+    ``Scripts`` subdirectory.
+    """
+    scripts = python_home / "Scripts"
+    removed: list[str] = []
+    if scripts.is_dir():
+        for name in sorted(_PRUNED_SCRIPTS_EXE):
+            target = scripts / name
+            if target.is_file():
+                target.unlink()
+                removed.append(name)
+    _log(f"python/Scripts: pruned {len(removed)} unused CLI shims")
+    return {"removed": removed}
+
+
 def install_dependencies(repo: Path, downloads: Path, stage: Path, python_exe: Path) -> dict:
     """Lock-closure minus PyPI torch, plus the pinned cu130 wheel, plus our own wheel."""
     export_path = downloads / "requirements-export.txt"
@@ -811,8 +928,14 @@ def install_dependencies(repo: Path, downloads: Path, stage: Path, python_exe: P
     )
     _run(["uv", "pip", "check", "--python", str(python_exe)])
     site_packages = stage / "App" / "python" / "Lib" / "site-packages"
+    pruned_tests = _prune_site_packages_tests(site_packages)
+    pruned_scripts = _prune_unused_python_scripts(stage / "App" / "python")
     (site_packages / "sitecustomize.py").write_text(_SITECUSTOMIZE, encoding="utf-8")
-    return {"built_wheel": wheels[0].name}
+    return {
+        "built_wheel": wheels[0].name,
+        "pruned_site_packages_tests": pruned_tests,
+        "pruned_scripts": pruned_scripts,
+    }
 
 
 def gate_torch(python_exe: Path) -> dict:
@@ -826,8 +949,24 @@ def gate_torch(python_exe: Path) -> dict:
 
 def stage_payload(repo: Path, stage: Path, python_exe: Path, work: Path, reuse: Path | None) -> dict:
     if reuse is not None:
-        _log(f"payload: reusing {reuse}")
-        shutil.copytree(reuse, work / "ui_frontend_payload")
+        dest = work / "ui_frontend_payload"
+        if reuse.resolve() == dest.resolve():
+            # --reuse-payload pointed directly at <work>/ui_frontend_payload:
+            # it is already in place. Do NOT rmtree it below -- that would
+            # delete the very directory we are about to reuse -- and do not
+            # copytree it onto itself either; just use it as-is.
+            _log(f"payload: reusing {reuse} (already in place; no copy)")
+        else:
+            if dest.exists():
+                # A stale destination from an earlier attempt (e.g. a
+                # previous --reuse-payload run, or a crashed rebuild) --
+                # shutil.copytree refuses to write into an existing
+                # directory. Clear ONLY the destination; the resolve()
+                # check above guarantees this never touches the user's
+                # --reuse-payload source.
+                shutil.rmtree(dest)
+            _log(f"payload: reusing {reuse}")
+            shutil.copytree(reuse, dest)
     else:
         result = _run(
             [str(python_exe), str(repo / "scripts" / "build_ui_frontend.py"), "--out", str(work)],
@@ -1093,8 +1232,10 @@ def stage_launcher(stage: Path, downloads: Path) -> None:
     csc = _find_csc()
     src = downloads / "backprop_launcher.cs"
     src.write_text(_LAUNCHER_CS, encoding="utf-8")
+    manifest = downloads / "backprop_launcher.exe.manifest"
+    manifest.write_text(_LAUNCHER_WIN32_MANIFEST, encoding="utf-8")
     out = stage / "App" / "backprop-launcher.exe"
-    _run([str(csc), "/nologo", "/target:exe", f"/out:{out}", str(src)])
+    _run([str(csc), "/nologo", "/target:exe", f"/win32manifest:{manifest}", f"/out:{out}", str(src)])
 
 
 def stage_assets(repo: Path, stage: Path) -> None:

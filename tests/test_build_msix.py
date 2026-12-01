@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import re
 import subprocess
 import tempfile
@@ -180,6 +181,43 @@ class TestEmbeddedTemplates:
         assert "is_available" in script
         assert "device='cuda'" in script
 
+    def test_launcher_win32_manifest_declares_dpi_awareness(self, mod):
+        import xml.etree.ElementTree as ET
+
+        src = mod._LAUNCHER_WIN32_MANIFEST
+        ET.fromstring(src)  # raises on malformed
+        assert "<dpiAware>true/PM</dpiAware>" in src
+        assert "PerMonitorV2" in src
+        assert "WindowsApps" not in src  # never bake the install prefix
+
+
+class TestLauncherStaging:
+    """stage_launcher embeds the DPI-awareness manifest via csc /win32manifest
+    (WACK's "DPI awareness" optional finding) without needing a real csc.exe —
+    `_find_csc` and `_run` are mocked, matching the module's own doctrine that
+    unit tests never invoke the Windows SDK or framework toolchain."""
+
+    def test_csc_invoked_with_a_win32manifest_declaring_dpi_awareness(
+        self, mod, tmp_path, monkeypatch
+    ):
+        calls: list[list[str]] = []
+        monkeypatch.setattr(mod, "_find_csc", lambda: Path("csc.exe"))
+        monkeypatch.setattr(mod, "_run", lambda cmd, **kw: calls.append(list(cmd)))
+        stage = tmp_path / "stage"
+        downloads = tmp_path / "downloads"
+        downloads.mkdir()
+
+        mod.stage_launcher(stage, downloads)
+
+        assert len(calls) == 1
+        cmd = calls[0]
+        manifest_args = [a for a in cmd if a.startswith("/win32manifest:")]
+        assert len(manifest_args) == 1
+        manifest_path = Path(manifest_args[0].split(":", 1)[1])
+        assert manifest_path.read_text(encoding="utf-8") == mod._LAUNCHER_WIN32_MANIFEST
+        assert f"/out:{stage / 'App' / 'backprop-launcher.exe'}" in cmd
+        assert str(downloads / "backprop_launcher.cs") in cmd
+
 
 class TestPins:
     def test_torch_pin_is_not_pypi(self, mod):
@@ -217,6 +255,83 @@ class TestPayloadProducerBudget:
     def test_model_constants_reasonable(self, prod):
         assert 20 <= prod._U_MAX <= 30
         assert prod.RUNTIME_PREFIX_MODEL == 81
+
+
+class TestStagePayload:
+    """--reuse-payload rough edge (#310): stage_payload used to
+    shutil.copytree(reuse, work/"ui_frontend_payload") unconditionally, which
+    raises FileExistsError against a stale destination left by an earlier
+    attempt, and would delete the user's own --reuse-payload source if it
+    happened to point directly at that destination."""
+
+    def _refuse_rebuild(self, mod, monkeypatch):
+        # These tests always pass `reuse`, so build_ui_frontend.py must never run.
+        def boom(cmd, **kw):
+            raise AssertionError("build_ui_frontend.py must not run when --reuse-payload is set")
+
+        monkeypatch.setattr(mod, "_run", boom)
+
+    def _write_payload(self, root: Path, tag: str, zip_body: bytes) -> None:
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "payload.json").write_text(json.dumps({"schema": 1, "tag": tag}), encoding="utf-8")
+        (root / "web.zip").write_bytes(zip_body)
+
+    def test_reuse_overwrites_a_stale_destination_from_an_earlier_run(
+        self, mod, tmp_path, monkeypatch
+    ):
+        self._refuse_rebuild(mod, monkeypatch)
+        reuse = tmp_path / "earlier-payload"
+        self._write_payload(reuse, "fresh", b"fresh-zip")
+
+        work = tmp_path / "work"
+        stale = work / "ui_frontend_payload"
+        self._write_payload(stale, "stale", b"stale-zip")
+        (stale / "stale-only.txt").write_text("leftover from a crashed run", encoding="utf-8")
+
+        stage = tmp_path / "stage"
+        stage.mkdir()
+
+        meta = mod.stage_payload(tmp_path / "repo", stage, Path("python.exe"), work, reuse)
+
+        assert meta["payload"]["tag"] == "fresh"
+        assert (work / "ui_frontend_payload" / "web.zip").read_bytes() == b"fresh-zip"
+        assert not (work / "ui_frontend_payload" / "stale-only.txt").exists()
+        # The user's --reuse-payload source is untouched.
+        assert reuse.is_dir()
+        assert (reuse / "web.zip").read_bytes() == b"fresh-zip"
+
+    def test_reuse_pointed_directly_at_the_work_payload_is_used_in_place(
+        self, mod, tmp_path, monkeypatch
+    ):
+        self._refuse_rebuild(mod, monkeypatch)
+        work = tmp_path / "work"
+        payload = work / "ui_frontend_payload"
+        self._write_payload(payload, "self-reuse", b"self-reuse-zip")
+
+        stage = tmp_path / "stage"
+        stage.mkdir()
+
+        # --reuse-payload <work>/ui_frontend_payload, i.e. reuse IS dest: a
+        # regression here (an unconditional rmtree(dest) before the copy)
+        # would delete `payload` before shutil.copytree could read it back.
+        meta = mod.stage_payload(tmp_path / "repo", stage, Path("python.exe"), work, payload)
+
+        assert meta["payload"]["tag"] == "self-reuse"
+        assert payload.is_dir()
+        assert (payload / "web.zip").read_bytes() == b"self-reuse-zip"
+
+    def test_normal_reuse_into_a_fresh_work_dir_still_works(self, mod, tmp_path, monkeypatch):
+        self._refuse_rebuild(mod, monkeypatch)
+        reuse = tmp_path / "earlier-payload"
+        self._write_payload(reuse, "ok", b"zip-body")
+        work = tmp_path / "work"
+        stage = tmp_path / "stage"
+        stage.mkdir()
+
+        meta = mod.stage_payload(tmp_path / "repo", stage, Path("python.exe"), work, reuse)
+
+        assert meta["payload"]["tag"] == "ok"
+        assert (stage / "App" / "ui_frontend_payload" / "web.zip").read_bytes() == b"zip-body"
 
 
 class TestSideloadSign:
@@ -324,6 +439,116 @@ class TestSideloadSign:
         assert not (cert_dir / "backpropagate-sideload.pfx").exists()  # key destroyed despite the failure
         removals = [c for c in calls if "Remove-Item 'Cert:" in c[-1]]
         assert len(removals) == 1 and self.THUMB in removals[0][-1]
+
+
+class TestPruneSitePackagesTests:
+    """WACK "Archive files usage" flagged compressed test fixtures inside the
+    staged site-packages. _prune_site_packages_tests removes directories
+    literally named "tests" only — never "testing" (numpy.testing,
+    torch.testing are public runtime-importable APIs) — and must leave
+    non-tests runtime data (networkx/generators/atlas.dat.gz,
+    dateutil/zoneinfo/dateutil-zoneinfo.tar.gz) completely alone."""
+
+    def _make_site_packages(self, root: Path) -> Path:
+        site_packages = root / "site-packages"
+        # Flagged by WACK: compressed fixtures inside a "tests" dir.
+        numpy_tests_data = site_packages / "numpy" / "random" / "tests" / "data"
+        numpy_tests_data.mkdir(parents=True)
+        (numpy_tests_data / "generator_pcg64_np121.pkl.gz").write_bytes(b"pkl-gz-fixture")
+
+        nx_flow_tests = site_packages / "networkx" / "algorithms" / "flow" / "tests"
+        nx_flow_tests.mkdir(parents=True)
+        (nx_flow_tests / "gl1.bz2").write_bytes(b"bz2-fixture")
+        (nx_flow_tests / "test_mincost.py").write_text("def test_x(): pass", encoding="utf-8")
+
+        # NOT inside a tests/ dir: networkx's own runtime data, read by
+        # networkx.generators.atlas.graph_atlas_g() — must survive.
+        nx_generators = site_packages / "networkx" / "generators"
+        nx_generators.mkdir(parents=True)
+        (nx_generators / "atlas.dat.gz").write_bytes(b"atlas-runtime-data")
+
+        # dateutil's runtime timezone database — must survive.
+        zoneinfo = site_packages / "dateutil" / "zoneinfo"
+        zoneinfo.mkdir(parents=True)
+        (zoneinfo / "dateutil-zoneinfo.tar.gz").write_bytes(b"tz-runtime-data")
+
+        # numpy.testing: a public, documented, runtime-importable subpackage
+        # (numpy.testing.assert_allclose etc.) — directory literally named
+        # "testing", not "tests" — must survive.
+        numpy_testing = site_packages / "numpy" / "testing"
+        numpy_testing.mkdir(parents=True)
+        (numpy_testing / "__init__.py").write_text("from ._private.utils import *", encoding="utf-8")
+
+        return site_packages
+
+    def test_tests_dirs_pruned_testing_and_non_tests_data_preserved(self, mod, tmp_path):
+        site_packages = self._make_site_packages(tmp_path)
+
+        result = mod._prune_site_packages_tests(site_packages)
+
+        assert not (site_packages / "numpy" / "random" / "tests").exists()
+        assert not (site_packages / "networkx" / "algorithms" / "flow" / "tests").exists()
+        assert (site_packages / "networkx" / "generators" / "atlas.dat.gz").read_bytes() == b"atlas-runtime-data"
+        assert (
+            site_packages / "dateutil" / "zoneinfo" / "dateutil-zoneinfo.tar.gz"
+        ).read_bytes() == b"tz-runtime-data"
+        assert (site_packages / "numpy" / "testing" / "__init__.py").is_file()
+        assert result["removed_dirs"] == 2
+        assert result["bytes_freed"] == len(b"pkl-gz-fixture") + len(b"bz2-fixture") + len(
+            b"def test_x(): pass"
+        )
+
+    def test_missing_site_packages_is_a_noop(self, mod, tmp_path):
+        result = mod._prune_site_packages_tests(tmp_path / "does-not-exist")
+        assert result == {"removed_dirs": 0, "bytes_freed": 0}
+
+    def test_pruned_dirnames_is_tests_only_never_testing(self, mod):
+        assert {"tests"} == mod._PRUNED_SITE_PACKAGES_DIRNAMES
+
+
+class TestPruneUnusedScripts:
+    """App/python/Scripts/*.exe console-script shims from dependencies'
+    [project.scripts] entry points — unreachable from the MSIX's manifest
+    (always `python.exe -m backpropagate ...`). backprop.exe/backpropagate.exe
+    (backpropagate's own entry points) and anything not on the known-unused
+    list are kept."""
+
+    def _make_scripts(self, root: Path) -> Path:
+        python_home = root / "App" / "python"
+        scripts = python_home / "Scripts"
+        scripts.mkdir(parents=True)
+        for name in (
+            "accelerate.exe", "httpx.exe", "reflex.exe",
+            "backprop.exe", "backpropagate.exe",
+            "some-future-dependency.exe",
+        ):
+            (scripts / name).write_bytes(name.encode())
+        return python_home
+
+    def test_known_unused_shims_removed_own_entrypoints_and_unknowns_kept(self, mod, tmp_path):
+        python_home = self._make_scripts(tmp_path)
+
+        result = mod._prune_unused_python_scripts(python_home)
+
+        scripts = python_home / "Scripts"
+        assert not (scripts / "accelerate.exe").exists()
+        assert not (scripts / "httpx.exe").exists()
+        assert not (scripts / "reflex.exe").exists()
+        assert (scripts / "backprop.exe").is_file()
+        assert (scripts / "backpropagate.exe").is_file()
+        # Unrecognized shim: kept rather than silently deleted.
+        assert (scripts / "some-future-dependency.exe").is_file()
+        assert set(result["removed"]) == {"accelerate.exe", "httpx.exe", "reflex.exe"}
+
+    def test_missing_scripts_dir_is_a_noop(self, mod, tmp_path):
+        python_home = tmp_path / "App" / "python"
+        python_home.mkdir(parents=True)
+        result = mod._prune_unused_python_scripts(python_home)
+        assert result == {"removed": []}
+
+    def test_backprop_entrypoints_never_on_the_unused_list(self, mod):
+        assert "backprop.exe" not in mod._PRUNED_SCRIPTS_EXE
+        assert "backpropagate.exe" not in mod._PRUNED_SCRIPTS_EXE
 
 
 def _zip_members(path: Path, tag: str, files: dict[str, bytes]) -> None:

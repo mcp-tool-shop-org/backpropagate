@@ -44,6 +44,16 @@ Stored per GPU + model + mode + base precision + library versions in
 ``~/.backpropagate/vram-calibration.json`` (``BACKPROPAGATE_VRAM_CALIBRATION``
 overrides the path), so a new card, driver stack or model starts clean.
 
+Before a fit is stored, :func:`check_physical_bounds` checks every term
+against a ceiling derived from dtype byte widths and (when the probe got far
+enough to report the model's shape) its own architecture: ``load_gib``
+against an unquantized fp32 copy of the weights, ``floor_gib`` against a
+full fp32 embedding table, ``lin_bytes`` against the formula's own worst
+case, ``fixed_gib`` against zero for LoRA or fp32 gradients + optimizer
+state for full fine-tuning. A fit that absorbed a cost it does not model
+(a leak, a double-counted term) then raises :class:`PhysicalBoundViolation`
+naming the exact term, instead of silently shipping a wrong number.
+
 This module imports nothing heavy at import time; torch and the trainer load
 only inside the functions that need them.
 """
@@ -157,6 +167,233 @@ class Calibration:
         if self.quad_bytes is None or self.lin_bytes is None:
             return None
         return batch * (self.quad_bytes * seq * seq + self.lin_bytes * seq) / GIB
+
+
+# ---- physical bounds --------------------------------------------------------------
+#
+# A probe's fit can go wrong in a way that still "fits": a cost the formula
+# does not model (a CUDA context leak, a second copy of the optimizer state,
+# a logging buffer kept alive) lands inside whichever term the least-squares
+# fit touches last, and the stored number is simply too big without ever
+# raising. These ceilings are each derived from dtype byte widths and (when
+# the model's shape is known) its own architecture, not guessed, so a fit
+# that absorbed an unmodelled cost fails loudly instead of shipping quietly.
+
+#: ``load_gib`` cannot exceed an *unquantized fp32* copy of the weights
+#: (``params * 4`` bytes): every precision this trainer loads (nf4 at 0.5
+#: bytes/param, bf16/fp16 at 2, fp32 at 4) is at or under that count. The
+#: margin is extra allocator/runtime slack on top of the exact byte count;
+#: the fixed addend is the CUDA context the driver itself holds (300-600
+#: MiB on current driver stacks -- rounded up generously).
+LOAD_GIB_MARGIN = 0.25
+CUDA_CONTEXT_OVERHEAD_GIB = 0.6
+
+#: ``floor_gib`` (the fixed per-step transient: one full-precision copy of
+#: the embedding table) cannot exceed ``4 * vocab_size * hidden_size`` bytes
+#: by more than this allocator margin. Measured floor_gib already lands
+#: within a percent of that exact count (0.98 GiB on Llama 3.2 1B, 2.03 GiB
+#: on Qwen2.5 7B, 2.37 GiB on Qwen3.5 4B -- see the module docstring and the
+#: handbook), so the margin only has to cover allocator rounding, never a
+#: real cost.
+FLOOR_GIB_MARGIN = 0.20
+
+#: ``lin_bytes`` (bytes per token: fp32 logits plus per-token activations)
+#: cannot exceed the formula's own WORST case -- gradient checkpointing off,
+#: every layer's activations kept, see ``estimate_vram`` -- by more than
+#: this margin. The probes always train with checkpointing on (see the
+#: module docstring), so a real measurement sits far under this; it exists
+#: to catch an unmodelled cost hiding inside the per-token term.
+LIN_BYTES_MARGIN = 0.20
+
+#: ``fixed_gib`` (full fine-tuning: gradients + optimizer state, the same
+#: every batch) cannot exceed this many bytes per parameter: fp32 gradients
+#: (4) + fp32 AdamW first and second moments (8) + fp32 master weights (4) =
+#: 16. Already generous: the probes' own 8-bit AdamW measures about 5.5
+#: bytes/param (``FULL_FT_TRAIN_BYTES``), and even a full fp32 AdamW without
+#: 8-bit compression needs 12-16.
+FULL_FT_FIXED_BYTES_CEILING = 16.0
+
+#: Fallback ceiling when the model's architecture was not given to
+#: :func:`check_physical_bounds` (``load_gib`` / ``floor_gib`` / full-mode
+#: ``fixed_gib``): a sanity check, not a tight physical bound. No shipped
+#: single-GPU accelerator carries more memory than this (NVIDIA's GB200
+#: module: 192 GiB of HBM3e); a per-process number above it cannot be a real
+#: measurement on real hardware.
+GENERIC_GIB_CEILING = 256.0
+#: Fallback ``lin_bytes`` ceiling under the same conditions. No model or
+#: attention kernel measured in this project has reached 1 MiB per token
+#: (the worst on record, before #292's efficient-attention fix: ~1.04 MB per
+#: token, the full quadratic attention score matrix for one 2,048-token row
+#: at 32 heads -- see ``_prefer_efficient_sdpa``). 16x that stays a sanity
+#: check, not a tight bound.
+GENERIC_LIN_BYTES_CEILING = 16.0 * 1024 ** 2
+
+
+class PhysicalBoundViolation(CalibrationError):
+    """A fitted calibration term could not physically be true for this
+    model: it exceeds a ceiling derived from dtype byte widths and (when
+    known) the model's own architecture, not an arbitrary limit.
+
+    Raised instead of silently storing a fit that absorbed a cost the
+    formula does not model. Carries the exact field that overflowed
+    (``term``, one of ``load_gib`` / ``floor_gib`` / ``lin_bytes`` /
+    ``fixed_gib``), its fitted ``value``, the ``ceiling`` it exceeded and
+    the ``formula`` used to derive that ceiling, so the message and a
+    caller's structured handling both name the problem precisely.
+    """
+
+    def __init__(self, term: str, value: float, ceiling: float, formula: str) -> None:
+        self.term = term
+        self.value = value
+        self.ceiling = ceiling
+        self.formula = formula
+        super().__init__(
+            f"calibration term {term!r}={value!r} exceeds its physical ceiling "
+            f"{ceiling:.4f} GiB ({formula}). The fit likely absorbed a cost that "
+            "was not modelled; it was not saved."
+        )
+
+
+def _finite_number(value: Any) -> bool:
+    import math
+
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _require_finite_nonneg(term: str, value: float) -> None:
+    if not _finite_number(value):
+        raise PhysicalBoundViolation(term, value, 0.0, "must be a finite number")
+    if value < 0:
+        raise PhysicalBoundViolation(term, value, 0.0, "must not be negative")
+
+
+def check_physical_bounds(
+    cal: Calibration,
+    *,
+    params: float | None = None,
+    hidden_size: int | None = None,
+    vocab_size: int | None = None,
+    num_hidden_layers: int | None = None,
+    intermediate_size: int | None = None,
+) -> None:
+    """Raise :class:`PhysicalBoundViolation` when a term fitted into ``cal``
+    overflows what this model's architecture makes physically possible.
+
+    Every term is checked for being a finite, non-negative number first (a
+    NaN, an inf or a negative value is always rejected, with or without
+    architecture metadata). Then, in order:
+
+    * ``load_gib``: bounded by an unquantized fp32 copy of the weights
+      (``params * 4`` bytes) plus allocator/runtime slack -- see
+      ``LOAD_GIB_MARGIN`` / ``CUDA_CONTEXT_OVERHEAD_GIB``.
+    * ``floor_gib``: bounded by a full fp32 copy of the embedding table
+      (``vocab_size * hidden_size * 4`` bytes) plus a modest allocator
+      margin -- see ``FLOOR_GIB_MARGIN``.
+    * ``lin_bytes``: bounded by the formula's own worst case (gradient
+      checkpointing off, every layer's activations kept) plus a margin --
+      see ``LIN_BYTES_MARGIN``. Skipped when ``cal.lin_bytes`` is ``None``
+      (no informative probe fitted this card; see ``Calibration.rows_gib``).
+    * ``fixed_gib``: must be exactly ``0.0`` for ``mode="lora"`` (the
+      adapter's own cost is added separately, from an exact parameter
+      count); for ``mode="full"`` it is bounded by
+      ``FULL_FT_FIXED_BYTES_CEILING`` bytes per parameter.
+
+    ``params`` / ``hidden_size`` / ``vocab_size`` / ``num_hidden_layers`` /
+    ``intermediate_size`` describe the model the calibration measured; pass
+    whatever is known (:func:`calibrate` passes everything the probe's
+    loaded model reports). When architecture metadata is missing, the
+    architecture-specific ceilings are skipped in favour of the loose,
+    model-agnostic ``GENERIC_GIB_CEILING`` / ``GENERIC_LIN_BYTES_CEILING``:
+    a sanity check against corrupted or wildly wrong numbers that never
+    rejects a real measurement.
+    """
+    _require_finite_nonneg("load_gib", cal.load_gib)
+    _require_finite_nonneg("floor_gib", cal.floor_gib)
+    _require_finite_nonneg("fixed_gib", cal.fixed_gib)
+    if cal.lin_bytes is not None:
+        _require_finite_nonneg("lin_bytes", cal.lin_bytes)
+
+    have_shape = hidden_size is not None and vocab_size is not None and hidden_size > 0 and vocab_size > 0
+    have_params = params is not None and params > 0
+
+    # ---- load_gib: weights, at or under an unquantized fp32 copy -----------
+    if have_params:
+        assert params is not None
+        ceiling = params * 4.0 / GIB * (1.0 + LOAD_GIB_MARGIN) + CUDA_CONTEXT_OVERHEAD_GIB
+        formula = (
+            f"{params:.0f} params x 4 bytes (fp32) / GiB x {1 + LOAD_GIB_MARGIN:.2f} margin "
+            f"+ {CUDA_CONTEXT_OVERHEAD_GIB:.1f} GiB CUDA context"
+        )
+    else:
+        ceiling = GENERIC_GIB_CEILING
+        formula = f"{GENERIC_GIB_CEILING:.0f} GiB generic ceiling (no model architecture given)"
+    if cal.load_gib > ceiling:
+        raise PhysicalBoundViolation("load_gib", cal.load_gib, ceiling, formula)
+
+    # ---- floor_gib: one fp32 copy of the embedding table --------------------
+    if have_shape:
+        assert hidden_size is not None and vocab_size is not None
+        exact = 4.0 * vocab_size * hidden_size / GIB
+        ceiling = exact * (1.0 + FLOOR_GIB_MARGIN)
+        formula = (
+            f"4 bytes x {vocab_size} vocab x {hidden_size} hidden / GiB "
+            f"x {1 + FLOOR_GIB_MARGIN:.2f} margin"
+        )
+    else:
+        ceiling = GENERIC_GIB_CEILING
+        formula = f"{GENERIC_GIB_CEILING:.0f} GiB generic ceiling (no model architecture given)"
+    if cal.floor_gib > ceiling:
+        raise PhysicalBoundViolation("floor_gib", cal.floor_gib, ceiling, formula)
+
+    # ---- lin_bytes: fp32 logits + per-token activations ---------------------
+    if cal.lin_bytes is not None:
+        if have_shape:
+            assert hidden_size is not None and vocab_size is not None
+            exact = 4.0 * vocab_size + 30.0 * hidden_size
+            formula = f"4 x {vocab_size} vocab + 30 x {hidden_size} hidden bytes/token"
+            if num_hidden_layers:
+                inter = intermediate_size or 4 * hidden_size
+                exact += num_hidden_layers * (20.0 * hidden_size + 6.0 * inter)
+                formula += (
+                    f" + {num_hidden_layers} layers x (20 x {hidden_size} hidden + 6 x "
+                    f"{inter} intermediate) bytes/token (grad checkpointing off, the worst case)"
+                )
+            ceiling = exact * (1.0 + LIN_BYTES_MARGIN)
+            formula += f", x {1 + LIN_BYTES_MARGIN:.2f} margin"
+        else:
+            ceiling = GENERIC_LIN_BYTES_CEILING
+            formula = (
+                f"{GENERIC_LIN_BYTES_CEILING / 1024 ** 2:.0f} MiB/token generic ceiling "
+                "(no model architecture given)"
+            )
+        if cal.lin_bytes > ceiling:
+            raise PhysicalBoundViolation("lin_bytes", cal.lin_bytes, ceiling, formula)
+
+    # ---- fixed_gib: full fine-tuning's gradients + optimizer state ----------
+    if cal.mode == "lora":
+        if cal.fixed_gib != 0.0:
+            raise PhysicalBoundViolation(
+                "fixed_gib", cal.fixed_gib, 0.0,
+                "mode='lora': the adapter's own cost is added separately, from an exact "
+                "parameter count; fixed_gib must be 0.0"
+            )
+    elif cal.mode == "full":
+        if have_params:
+            assert params is not None
+            ceiling = params * FULL_FT_FIXED_BYTES_CEILING / GIB
+            formula = (
+                f"{params:.0f} params x {FULL_FT_FIXED_BYTES_CEILING:.0f} bytes/GiB (fp32 "
+                "grads + fp32 AdamW moments + fp32 master weights)"
+            )
+        else:
+            ceiling = GENERIC_GIB_CEILING
+            formula = f"{GENERIC_GIB_CEILING:.0f} GiB generic ceiling (no model architecture given)"
+        if cal.fixed_gib > ceiling:
+            raise PhysicalBoundViolation("fixed_gib", cal.fixed_gib, ceiling, formula)
 
 
 # ---- storage --------------------------------------------------------------------
@@ -549,6 +786,19 @@ def calibrate(
         seq_min=min((int(p["seq"]) for p in good), default=0),
         seq_max=max((int(p["seq"]) for p in good), default=0),
     )
+    # Physics before storage: a fit that absorbed a cost it does not model
+    # (a leak, a double-counted term) must fail loudly, not ship a wrong
+    # number quietly. The child reports the model's own shape when it got
+    # far enough to load it; without it the check still rejects NaN/Inf/
+    # negative values and anything past the model-agnostic ceilings.
+    check_physical_bounds(
+        cal,
+        params=result.get("model_params"),
+        hidden_size=result.get("hidden_size"),
+        vocab_size=result.get("vocab_size"),
+        num_hidden_layers=result.get("num_hidden_layers"),
+        intermediate_size=result.get("intermediate_size"),
+    )
     save(cal)
     return cal
 
@@ -753,14 +1003,18 @@ def _child(payload: dict[str, Any]) -> int:  # pragma: no cover - GPU only (test
     load_gib = torch.cuda.memory_allocated() / GIB
     net = trainer._model
     trainable = sum(p.numel() for p in net.parameters() if p.requires_grad)
+    model_params = sum(p.numel() for p in net.parameters())
     cfg = net.config
     hidden = int(cfg.hidden_size)
+    vocab_size = int(cfg.vocab_size)
+    num_hidden_layers = int(getattr(cfg, "num_hidden_layers", 0) or 0) or None
+    intermediate_size = int(getattr(cfg, "intermediate_size", 0) or 0) or None
     # The floor: training makes one transient fp32 copy of the embedding table.
     floor_gib = int(net.get_input_embeddings().weight.numel()) * 4 / GIB
     # The formula's per-row coefficients for THIS model (see estimate_vram).
     # Linear in the row length: the fp32 logits plus per-token activations.
     formula_quad = 0.0
-    formula_lin = 4.0 * int(cfg.vocab_size) + 30.0 * hidden
+    formula_lin = 4.0 * vocab_size + 30.0 * hidden
     _emit({"event": "loaded", "load_gib": round(load_gib, 2), "floor_gib": round(floor_gib, 2)})
 
     def predicted_rows(batch: int, seq: int) -> float:
@@ -815,7 +1069,14 @@ def _child(payload: dict[str, Any]) -> int:  # pragma: no cover - GPU only (test
     _emit({"event": "result", "load_gib": round(load_gib, 4),
            "floor_gib": round(floor_gib, 4), "trainable_params": int(trainable),
            "formula_quad": formula_quad, "formula_lin": formula_lin, "probes": probes,
-           "optim": PROBE_OPTIM})
+           "optim": PROBE_OPTIM,
+           # The loaded model's own shape: the parent uses it to bound every
+           # fitted term by what is physically possible (see
+           # check_physical_bounds). None of these change what is fitted or
+           # stored on ``Calibration`` itself.
+           "model_params": int(model_params), "hidden_size": hidden,
+           "vocab_size": vocab_size, "num_hidden_layers": num_hidden_layers,
+           "intermediate_size": intermediate_size})
     return 0
 
 

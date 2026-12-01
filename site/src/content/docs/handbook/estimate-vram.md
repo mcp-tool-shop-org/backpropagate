@@ -84,6 +84,28 @@ The per-token cost that is stored is the **highest** any probe showed. Unsloth c
 
 Use `--mode full` or `--no-4bit` to measure those modes; each is stored separately. One measurement covers every LoRA rank and target-module choice, because the adapter is an exact parameter count. For a full fine-tune the measurement stores the gradients and optimizer state as one fixed cost and prices the rows with the formula.
 
+### What is modelled, and how each fitted term is physically bounded
+
+`estimate_vram` and `--calibrate` share the same five terms. Four of them are *fitted* numbers (`--calibrate` measures them on your GPU; otherwise the shipped formula supplies them), and the fifth — the adapter — is always an exact parameter count, never fitted:
+
+| Term | How it scales | Shipped formula | Physical ceiling a fit cannot cross |
+|---|---|---|---|
+| `load_gib` | constant per model (the loaded base weights) | 4-bit: embeddings 16-bit + ~0.7 B/param elsewhere; 16-bit: 2 B/param | unquantized fp32 weights, `params × 4` bytes, × 1.25 allocator/runtime margin, + 0.6 GiB fixed CUDA-context overhead — every precision this trainer loads (nf4 0.5 B/param, bf16 2, fp32 4) is at or under that |
+| `floor_gib` | constant per model (one transient fp32 copy of the embedding table) | `4 × vocab_size × hidden_size` bytes | the same exact byte count, × 1.20 allocator margin — a measured floor already lands within about a percent of it (see the table above) |
+| `lin_bytes` (`quad_bytes` is always `0.0`) | linear in `batch × seq` (bytes per token) | `4 × vocab_size` (fp32 logits) + `30 × hidden_size` (activations), + the no-checkpointing addend when `gradient_checkpointing=False` | the formula's own **worst case** — checkpointing off, every layer's activations kept: `4×vocab + 30×hidden + layers×(20×hidden + 6×intermediate)` bytes/token, × 1.20 margin. The probes always train with checkpointing on, so a real measurement sits far under this |
+| `fixed_gib` | constant per model; `0.0` for LoRA | LoRA: not used (`0.0`); full fine-tune: ~5.3-5.5 B/param (gradients + 8-bit optimizer state) | LoRA: must be exactly `0.0` — the adapter's own cost is priced separately, from its exact parameter count, so a non-zero `fixed_gib` means a LoRA fit absorbed a cost that belongs elsewhere; full fine-tune: `params × 16` bytes (fp32 grads + fp32 AdamW first/second moments + fp32 master weights — generous: 8-bit AdamW, what the probes use, measures ~5.5 B/param) |
+| adapter (LoRA only) | linear in rank × target modules × layers; not fitted | 4 B/param loaded, ~8.4 B/param while training | n/a — an exact count, never fitted, so there is nothing to bound |
+
+Example ceilings, computed from each model's own `hidden_size` / `vocab_size` / `num_hidden_layers` (not from the size in its name):
+
+| Model | `hidden_size` × `vocab_size` × layers | `floor_gib` exact → ceiling | `load_gib` ceiling (params × 4 B, ×1.25, +0.6 GiB) |
+|---|---|---|---|
+| Llama 3.2 1B | 2048 × 128,256 × 16 | 0.98 → 1.17 GiB | 6.4 GiB |
+| Qwen2.5 7B | 3584 × 152,064 × 28 | 2.03 → 2.44 GiB | 36.1 GiB |
+| Qwen3.5 4B | 2560 × 248,320 × 32 | 2.37 → 2.84 GiB | 20.2 GiB |
+
+These ceilings are deliberately loose — they exist to catch a fit that silently absorbed a cost neither formula models (a leak, a double-counted term, the Unsloth compiled-loss / logits gap from #292 landing in the wrong term), not to second-guess a real measurement that is merely larger than expected. `backpropagate.vram_calibration.check_physical_bounds` runs this check on every `--calibrate` fit before it is written to the store, and raises `PhysicalBoundViolation` (a `CalibrationError`) naming the exact term, its fitted value and the ceiling it crossed; nothing that overflows is ever saved. When a probe's child process could not report the model's architecture (an old client, or a load that failed before the shape was read), the check falls back to a model-agnostic sanity ceiling (256 GiB for any GiB-valued term, 16 MiB/token for `lin_bytes`) that still rejects `NaN`, `Inf` and negative values without ever rejecting a real measurement.
+
 **When a measurement is not used.** The estimate falls back to the formula, and says so, for:
 
 - rows more than twice as long as the longest row the probes ran (2,048 tokens today, so beyond 4,096);

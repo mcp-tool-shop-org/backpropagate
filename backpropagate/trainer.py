@@ -1546,8 +1546,12 @@ def estimate_vram(
         notes.append("gradient checkpointing off: every layer's activations are kept")
     row_bytes = token_bytes * seq
     # A floor every run pays: one transient fp32 copy of the embedding table
-    # (measured: 0.98 GiB on Llama 3.2 1B, 2.03 GiB on Qwen2.5 7B). Small
-    # batches of short rows cost this much and no less.
+    # (measured: 0.98 GiB on Llama 3.2 1B, 2.03 GiB on Qwen2.5 7B, 2.37 GiB
+    # on Qwen3.5 4B). Small batches of short rows cost this much and no less.
+    # These same two formulas (``token_bytes`` and ``floor_bytes``) are the
+    # physical ceilings ``vram_calibration.check_physical_bounds`` fits a
+    # measured ``lin_bytes`` / ``floor_gib`` against, so a calibration fit
+    # cannot silently absorb a cost neither formula models.
     floor_bytes = 4.0 * vocab_size * hidden_dim
     activations_gb = max(floor_bytes, batch_size * row_bytes) * bytes_to_gb
     if mode == "full":

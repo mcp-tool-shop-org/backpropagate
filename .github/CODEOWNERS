@@ -1,6 +1,0 @@
-# CODEOWNERS — default maintainer ownership for mcp-tool-shop-org/backpropagate.
-# Matches active branch protection (`require_code_owner_reviews: true` on `main`;
-# `enforce_admins: false`, so solo-maintainer admin merges stay unblocked while
-# external PRs route to @mcp-tool-shop for code-owner review).
-
-* @mcp-tool-shop

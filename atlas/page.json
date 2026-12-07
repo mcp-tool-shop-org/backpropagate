@@ -71,31 +71,110 @@
   ],
   "changes": {
     "fileCounts": {
-      "added": 1,
-      "changed": 10,
+      "added": 0,
+      "assigned": 0,
+      "changed": 1,
       "moved": 0,
-      "parts": 4,
-      "removed": 1
+      "parts": 1,
+      "removed": 1,
+      "unassigned": 0
     },
     "items": [
       {
         "kind": "counts",
-        "sentence": "Nothing structural changed since 2026-11-13; 1 file added, 1 removed and 10 changed content.",
+        "sentence": "Nothing structural changed since 2026-12-07; 1 file removed and 1 changed content.",
         "subjects": []
       }
     ],
     "since": {
-      "commit": "e0f857089b6549c1de91a3e2b0ecfd25bc0c7c0d",
-      "generatedAt": "2026-11-13T00:10:31.764Z"
+      "commit": "232939fdd3131f5848bd8b616e8c81eefda5c763",
+      "generatedAt": "2026-12-07T13:21:44.686Z"
     },
     "unchanged": true
   },
-  "changesTogether": [],
+  "changesTogether": [
+    {
+      "a": "backpropagate/ui_app/pages/models.py",
+      "b": "backpropagate/ui_app/pages/train.py",
+      "either": 6,
+      "partLabels": [
+        "backpropagate",
+        "backpropagate"
+      ],
+      "parts": [
+        "backpropagate",
+        "backpropagate"
+      ],
+      "relation": "inside",
+      "shared": 4
+    },
+    {
+      "a": "backpropagate/ui_app/pages/export.py",
+      "b": "backpropagate/ui_app/pages/models.py",
+      "either": 7,
+      "partLabels": [
+        "backpropagate",
+        "backpropagate"
+      ],
+      "parts": [
+        "backpropagate",
+        "backpropagate"
+      ],
+      "relation": "inside",
+      "shared": 4
+    },
+    {
+      "a": "backpropagate/ui_app/pages/models.py",
+      "b": "backpropagate/ui_app/pages/run_detail.py",
+      "either": 7,
+      "partLabels": [
+        "backpropagate",
+        "backpropagate"
+      ],
+      "parts": [
+        "backpropagate",
+        "backpropagate"
+      ],
+      "relation": "inside",
+      "shared": 4
+    },
+    {
+      "a": "backpropagate/ui_app/pages/run_detail.py",
+      "b": "backpropagate/ui_app/pages/train.py",
+      "either": 7,
+      "partLabels": [
+        "backpropagate",
+        "backpropagate"
+      ],
+      "parts": [
+        "backpropagate",
+        "backpropagate"
+      ],
+      "relation": "inside",
+      "shared": 4
+    },
+    {
+      "a": "backpropagate/ui_app/pages/train.py",
+      "b": "tests/test_ui_cov_pages.py",
+      "either": 7,
+      "partLabels": [
+        "backpropagate",
+        "tests"
+      ],
+      "parts": [
+        "backpropagate",
+        "tests"
+      ],
+      "relation": "b-imports-a",
+      "shared": 4
+    }
+  ],
   "changesTogetherNote": [
-    "Window: 180 days; a pair counts from 10 shared commits, since 31 source files reach 10 revisions; the floor falls to 3 when fewer than 20 do."
+    "Confidence is low: fewer than 20 source files reach 10 revisions in the window.",
+    "Window: 180 days; a pair counts from 3 shared commits, since 5 source files reach 10 revisions; the floor rises to 10 when 25 do."
   ],
   "changesTogetherWithTests": 0,
-  "commit": "232939fdd3131f5848bd8b616e8c81eefda5c763",
+  "commit": "60bc34a9f12dd7658d03cf8cd3a4788e0f508192",
   "defaultBranch": "main",
   "derived": "13 parts, mostly Python (273 files), shell (11), Astro (2), CSS (2), JavaScript (2) and TypeScript (2). Work enters through 13 doors; the busiest is CI, which reaches 6 parts. It publishes to npm and PyPI, and a container image. It deploys a site to GitHub Pages. People run backprop and backpropagate.",
   "doors": [
@@ -161,7 +240,7 @@
       "runsMore": 1,
       "sends": [
         "uploads coverage to Codecov",
-        "scans code with CodeQL"
+        "uploads a SARIF report to code scanning"
       ],
       "stages": [],
       "triggers": [
@@ -447,7 +526,7 @@
       "runsCount": 0,
       "runsMore": 0,
       "sends": [
-        "scans code with CodeQL"
+        "uploads a SARIF report to code scanning"
       ],
       "stages": [],
       "triggers": [
@@ -551,7 +630,7 @@
       "to": "backpropagate"
     }
   ],
-  "engine": "1.26.0",
+  "engine": "1.28.0",
   "generated": [
     {
       "place": "CITATION.cff",
@@ -560,7 +639,7 @@
       ]
     }
   ],
-  "generatedAt": "2026-12-07T13:21:44.686Z",
+  "generatedAt": "2026-12-07T18:16:48.944Z",
   "limits": [
     "56 import sites name a declared dependency that shares its name with a local module (datasets); they are read as the dependency, which is not in this repository.",
     "16 imports could not be resolved: `backpropagate/trainer.py` imports a path built at run time; `tests/test_fp8_smoke.py` imports a path built at run time; `tests/test_full_ft_offload_smoke.py` imports a path built at run time; and 13 more.",
@@ -572,7 +651,8 @@
     "1 write goes to the home directory (AppData/, Library/ and backpropagate/) or a path its caller passes, not to this repository.",
     "1 write goes to a temporary directory or a path its caller passes, not to this repository.",
     "There is a compose.yaml that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.",
-    "1 file belongs to no part: docker/fetch_bun.py."
+    "1 file belongs to no part: docker/fetch_bun.py.",
+    "Statistics confidence is low: fewer than 20 source files reach 10 revisions in the window."
   ],
   "mainDoor": ".github/workflows/ci.yml",
   "partLabels": {

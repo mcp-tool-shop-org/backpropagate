@@ -32,10 +32,6 @@
       "externals": 0,
       "files": [
         {
-          "hash": "307685f0a4a9314c21ddec341752c8f4c27916913b93d1c00fcb51ea539713ef",
-          "path": ".github/CODEOWNERS"
-        },
-        {
           "hash": "4c9a457a0053e57c2da4480d16ed3992b08bf0b2e3bfb0344c49a6ac6578a276",
           "path": ".github/ISSUE_TEMPLATE/bug_report.yml"
         },
@@ -52,7 +48,7 @@
           "path": ".github/PULL_REQUEST_TEMPLATE.md"
         },
         {
-          "hash": "70c4e96a981c1275c2b8f5c0e8fbd752769728c553b6dd0e06688c02fc89a07c",
+          "hash": "f9dd068d76193235ab38a11560a6e2390fa37909aa0b886320a615f9a9430971",
           "path": ".github/dependabot.yml"
         },
         {
@@ -15809,6 +15805,58 @@
       "files": [
         {
           "hash": "1d1a74fe38428baf043cfafe150900f4460044ac32b4e4eb5d0e1bfb4bc4e302",
+          "importNames": [
+            {
+              "form": "import",
+              "line": 2,
+              "names": [
+                {
+                  "name": "defineConfig"
+                }
+              ],
+              "purl": "pkg:npm/astro",
+              "specifier": "astro/config",
+              "typeOnly": false
+            },
+            {
+              "form": "import",
+              "line": 3,
+              "names": [
+                {
+                  "name": "default"
+                }
+              ],
+              "purl": "pkg:npm/%40astrojs/starlight",
+              "specifier": "@astrojs/starlight",
+              "typeOnly": false
+            },
+            {
+              "form": "import",
+              "line": 4,
+              "names": [
+                {
+                  "name": "default"
+                }
+              ],
+              "purl": "pkg:npm/%40tailwindcss/vite",
+              "specifier": "@tailwindcss/vite",
+              "typeOnly": false
+            }
+          ],
+          "packages": [
+            {
+              "manifest": "site/package.json",
+              "purl": "pkg:npm/%40astrojs/starlight"
+            },
+            {
+              "manifest": "site/package.json",
+              "purl": "pkg:npm/%40tailwindcss/vite"
+            },
+            {
+              "manifest": "site/package.json",
+              "purl": "pkg:npm/astro"
+            }
+          ],
           "path": "site/astro.config.mjs"
         },
         {
@@ -15850,6 +15898,38 @@
         {
           "constantOnly": true,
           "hash": "ee756dfba4122d2acc94a39b2555d9f200fff56a87a8c0b10f9cd01df26a8b62",
+          "importNames": [
+            {
+              "form": "import",
+              "line": 2,
+              "names": [
+                {
+                  "name": "docsLoader"
+                }
+              ],
+              "purl": "pkg:npm/%40astrojs/starlight",
+              "specifier": "@astrojs/starlight/loaders",
+              "typeOnly": false
+            },
+            {
+              "form": "import",
+              "line": 3,
+              "names": [
+                {
+                  "name": "docsSchema"
+                }
+              ],
+              "purl": "pkg:npm/%40astrojs/starlight",
+              "specifier": "@astrojs/starlight/schema",
+              "typeOnly": false
+            }
+          ],
+          "packages": [
+            {
+              "manifest": "site/package.json",
+              "purl": "pkg:npm/%40astrojs/starlight"
+            }
+          ],
           "path": "site/src/content.config.ts"
         },
         {
@@ -15930,6 +16010,20 @@
         },
         {
           "hash": "d792291cd042ecb2dac7519e6e4688011fde62d29d3000f715e2e8c8b4aabaad",
+          "importNames": [
+            {
+              "form": "import",
+              "line": 3,
+              "names": [
+                {
+                  "name": "default"
+                }
+              ],
+              "purl": "pkg:npm/%40mcptoolshop/site-theme",
+              "specifier": "@mcptoolshop/site-theme/components/BaseLayout.astro",
+              "typeOnly": false
+            }
+          ],
           "importOrder": [
             "site/src/styles/global.css",
             "site/src/site-config.ts"
@@ -15938,11 +16032,103 @@
             "site/src/site-config.ts",
             "site/src/styles/global.css"
           ],
+          "packages": [
+            {
+              "manifest": "site/package.json",
+              "purl": "pkg:npm/%40mcptoolshop/site-theme"
+            }
+          ],
           "path": "site/src/pages/404.astro"
         },
         {
           "constantOnly": true,
           "hash": "cd90e08f36587e5d3728f7c5ffabfd6b5dd566fb55d9c6496c3ba020d791c3f3",
+          "importNames": [
+            {
+              "form": "import",
+              "line": 3,
+              "names": [
+                {
+                  "name": "default"
+                }
+              ],
+              "purl": "pkg:npm/%40mcptoolshop/site-theme",
+              "specifier": "@mcptoolshop/site-theme/components/BaseLayout.astro",
+              "typeOnly": false
+            },
+            {
+              "form": "import",
+              "line": 4,
+              "names": [
+                {
+                  "name": "default"
+                }
+              ],
+              "purl": "pkg:npm/%40mcptoolshop/site-theme",
+              "specifier": "@mcptoolshop/site-theme/components/Hero.astro",
+              "typeOnly": false
+            },
+            {
+              "form": "import",
+              "line": 5,
+              "names": [
+                {
+                  "name": "default"
+                }
+              ],
+              "purl": "pkg:npm/%40mcptoolshop/site-theme",
+              "specifier": "@mcptoolshop/site-theme/components/Section.astro",
+              "typeOnly": false
+            },
+            {
+              "form": "import",
+              "line": 6,
+              "names": [
+                {
+                  "name": "default"
+                }
+              ],
+              "purl": "pkg:npm/%40mcptoolshop/site-theme",
+              "specifier": "@mcptoolshop/site-theme/components/FeatureGrid.astro",
+              "typeOnly": false
+            },
+            {
+              "form": "import",
+              "line": 7,
+              "names": [
+                {
+                  "name": "default"
+                }
+              ],
+              "purl": "pkg:npm/%40mcptoolshop/site-theme",
+              "specifier": "@mcptoolshop/site-theme/components/DataTable.astro",
+              "typeOnly": false
+            },
+            {
+              "form": "import",
+              "line": 8,
+              "names": [
+                {
+                  "name": "default"
+                }
+              ],
+              "purl": "pkg:npm/%40mcptoolshop/site-theme",
+              "specifier": "@mcptoolshop/site-theme/components/CodeCardGrid.astro",
+              "typeOnly": false
+            },
+            {
+              "form": "import",
+              "line": 9,
+              "names": [
+                {
+                  "name": "default"
+                }
+              ],
+              "purl": "pkg:npm/%40mcptoolshop/site-theme",
+              "specifier": "@mcptoolshop/site-theme/components/ApiList.astro",
+              "typeOnly": false
+            }
+          ],
           "importOrder": [
             "site/src/styles/global.css",
             "site/src/site-config.ts",
@@ -15953,11 +16139,38 @@
             "site/src/site-config.ts",
             "site/src/styles/global.css"
           ],
+          "packages": [
+            {
+              "manifest": "site/package.json",
+              "purl": "pkg:npm/%40mcptoolshop/site-theme"
+            }
+          ],
           "path": "site/src/pages/index.astro"
         },
         {
           "constantOnly": true,
           "hash": "59c709d211bc39ad27384e6d3a78bd1e34ea086010c34c6d391d15623b8d8114",
+          "importNames": [
+            {
+              "form": "import",
+              "line": 1,
+              "names": [
+                {
+                  "name": "SiteConfig",
+                  "type": true
+                }
+              ],
+              "purl": "pkg:npm/%40mcptoolshop/site-theme",
+              "specifier": "@mcptoolshop/site-theme",
+              "typeOnly": true
+            }
+          ],
+          "packages": [
+            {
+              "manifest": "site/package.json",
+              "purl": "pkg:npm/%40mcptoolshop/site-theme"
+            }
+          ],
           "path": "site/src/site-config.ts"
         },
         {
@@ -16196,6 +16409,7 @@
             "backpropagate/ui_security.py"
           ],
           "path": "tests/test_auth_badge.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16250,6 +16464,7 @@
             "backpropagate/ui_app/app.py"
           ],
           "path": "tests/test_auth_middleware.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16277,6 +16492,7 @@
             "tests/helpers/ws.py"
           ],
           "path": "tests/test_auth_middleware_fuzz.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16288,6 +16504,7 @@
             "tests/helpers/tiny_models.py"
           ],
           "path": "tests/test_block_engine.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16299,6 +16516,7 @@
             "tests/helpers/tiny_models.py"
           ],
           "path": "tests/test_block_engine_cov_extra.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16320,6 +16538,7 @@
             "tests/helpers/tiny_models.py"
           ],
           "path": "tests/test_block_engine_trainer.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16338,6 +16557,7 @@
             "scripts/build_ui_frontend.py"
           ],
           "path": "tests/test_build_msix.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16353,6 +16573,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_callback_integration.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16404,6 +16625,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_card_aware_lora.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16423,6 +16645,7 @@
             "tests/helpers/tiny_models.py"
           ],
           "path": "tests/test_chat_template_guard.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16440,6 +16663,7 @@
             "backpropagate/ui_state.py"
           ],
           "path": "tests/test_check_doc_drift.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16460,6 +16684,7 @@
             "backpropagate/checkpoints.py"
           ],
           "path": "tests/test_checkpoints.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16476,6 +16701,7 @@
             "backpropagate/checkpoints.py"
           ],
           "path": "tests/test_checkpoints_cov_history.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16494,6 +16720,7 @@
             "backpropagate/checkpoints.py"
           ],
           "path": "tests/test_checkpoints_cov_manager.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16511,6 +16738,7 @@
             "backpropagate/exceptions.py"
           ],
           "path": "tests/test_cli.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16519,6 +16747,7 @@
             "backpropagate/cli.py"
           ],
           "path": "tests/test_cli_banner.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16533,6 +16762,7 @@
             "tests/helpers/cli_cov_support.py"
           ],
           "path": "tests/test_cli_cov_data.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16548,6 +16778,7 @@
             "tests/helpers/cli_cov_support.py"
           ],
           "path": "tests/test_cli_cov_eval.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16562,6 +16793,7 @@
             "tests/helpers/cli_cov_support.py"
           ],
           "path": "tests/test_cli_cov_export.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16586,6 +16818,7 @@
             "tests/helpers/tiny_models.py"
           ],
           "path": "tests/test_cli_cov_gen_vram_ollama.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16603,6 +16836,7 @@
             "tests/helpers/cli_cov_support.py"
           ],
           "path": "tests/test_cli_cov_info.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16613,6 +16847,7 @@
             "backpropagate/exceptions.py"
           ],
           "path": "tests/test_cli_cov_main.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16628,6 +16863,7 @@
             "tests/helpers/cli_cov_support.py"
           ],
           "path": "tests/test_cli_cov_replay.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16644,6 +16880,7 @@
             "tests/helpers/cli_cov_support.py"
           ],
           "path": "tests/test_cli_cov_resume_push.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16657,6 +16894,7 @@
             "tests/helpers/cli_cov_support.py"
           ],
           "path": "tests/test_cli_cov_runs.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16672,6 +16910,7 @@
             "tests/helpers/cli_cov_support.py"
           ],
           "path": "tests/test_cli_cov_train.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16699,6 +16938,7 @@
             "backpropagate/rxconfig.py"
           ],
           "path": "tests/test_cli_cov_ui.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16708,6 +16948,7 @@
             "backpropagate/cli.py"
           ],
           "path": "tests/test_cli_cov_ui_support.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16718,6 +16959,7 @@
             "tests/helpers/cli_cov_support.py"
           ],
           "path": "tests/test_cli_cov_validate.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16728,6 +16970,7 @@
             "backpropagate/exceptions.py"
           ],
           "path": "tests/test_cli_cov_validators.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16741,6 +16984,7 @@
             "backpropagate/exceptions.py"
           ],
           "path": "tests/test_cli_data_eval.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16760,6 +17004,7 @@
             "tests/helpers/ui_auth.py"
           ],
           "path": "tests/test_cli_extended.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16775,6 +17020,7 @@
             "backpropagate/multi_run.py"
           ],
           "path": "tests/test_cli_multi_run_method_guard.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16848,6 +17094,7 @@
             "tests/test_multi_run_cov_support.py"
           ],
           "path": "tests/test_cli_p3_parity.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16861,6 +17108,7 @@
             "tests/helpers/cli_cov_support.py"
           ],
           "path": "tests/test_cli_run_reflex.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16880,6 +17128,7 @@
             "backpropagate/exceptions.py"
           ],
           "path": "tests/test_config.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16901,6 +17150,7 @@
             "backpropagate/exceptions.py"
           ],
           "path": "tests/test_config_cov_extra.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16921,6 +17171,7 @@
             "backpropagate/exceptions.py"
           ],
           "path": "tests/test_config_env_fallback.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16934,6 +17185,7 @@
             "backpropagate/config.py"
           ],
           "path": "tests/test_config_extended.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16950,6 +17202,7 @@
             "docker/fetch_bun.py"
           ],
           "path": "tests/test_container_ui.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -16965,6 +17218,7 @@
             "backpropagate/slao.py"
           ],
           "path": "tests/test_crash_robustness.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17008,6 +17262,7 @@
             "backpropagate/datasets.py"
           ],
           "path": "tests/test_dataset_prep.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17021,6 +17276,7 @@
             "backpropagate/dataset_report.py"
           ],
           "path": "tests/test_dataset_report.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17036,6 +17292,7 @@
             "backpropagate/exceptions.py"
           ],
           "path": "tests/test_datasets.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17049,6 +17306,7 @@
             "backpropagate/exceptions.py"
           ],
           "path": "tests/test_datasets_cov_core.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17066,6 +17324,7 @@
             "tests/test_datasets_cov_core.py"
           ],
           "path": "tests/test_datasets_cov_loaders.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17081,7 +17340,8 @@
           "importsFiles": [
             "backpropagate/datasets.py"
           ],
-          "path": "tests/test_datasets_cov_regression.py"
+          "path": "tests/test_datasets_cov_regression.py",
+          "pytestStyle": true
         },
         {
           "hash": "17ea784180ad464062da5004922e873e19a5f4bdadb500de903ffab80a65063e",
@@ -17089,6 +17349,7 @@
             "backpropagate/datasets.py"
           ],
           "path": "tests/test_datasets_extended.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17100,6 +17361,7 @@
             "backpropagate/exceptions.py"
           ],
           "path": "tests/test_doc_drift.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17115,6 +17377,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_e2e_chain.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17133,6 +17396,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_efficient_sdpa.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17156,6 +17420,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_envelope_v17.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17169,7 +17434,8 @@
           "importsFiles": [
             "backpropagate/exceptions.py"
           ],
-          "path": "tests/test_error_codes_catalog.py"
+          "path": "tests/test_error_codes_catalog.py",
+          "pytestStyle": true
         },
         {
           "exports": [
@@ -17215,6 +17481,7 @@
             "backpropagate/exceptions.py"
           ],
           "path": "tests/test_eval.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17237,6 +17504,7 @@
             "tests/helpers/tiny_models.py"
           ],
           "path": "tests/test_eval_cov_extra.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17252,6 +17520,7 @@
             "backpropagate/multi_run.py"
           ],
           "path": "tests/test_eval_gate_roundtrip.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17261,6 +17530,7 @@
             "backpropagate/exceptions.py"
           ],
           "path": "tests/test_eval_metrics.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17279,6 +17549,7 @@
             "backpropagate/exceptions.py"
           ],
           "path": "tests/test_eval_pass_rate_isolation.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17294,6 +17565,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_event_handlers.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17307,6 +17579,7 @@
             "backpropagate/exceptions.py"
           ],
           "path": "tests/test_exceptions.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17322,6 +17595,7 @@
             "backpropagate/security.py"
           ],
           "path": "tests/test_exceptions_cov_extra.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17341,6 +17615,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_export.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17366,6 +17641,7 @@
             "tests/helpers/tiny_models.py"
           ],
           "path": "tests/test_export_cov_helpers.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17392,6 +17668,7 @@
             "tests/helpers/tiny_models.py"
           ],
           "path": "tests/test_export_cov_models.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17412,6 +17689,7 @@
             "backpropagate/export.py"
           ],
           "path": "tests/test_export_cov_ollama.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17432,6 +17710,7 @@
             "backpropagate/export.py"
           ],
           "path": "tests/test_export_cov_regression.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17445,6 +17724,7 @@
             "backpropagate/feature_flags.py"
           ],
           "path": "tests/test_feature_flags.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17457,6 +17737,7 @@
             "backpropagate/feature_flags.py"
           ],
           "path": "tests/test_feature_flags_cov_deferral.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17469,6 +17750,7 @@
             "backpropagate/feature_flags.py"
           ],
           "path": "tests/test_feature_flags_cov_extra.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17486,6 +17768,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_fp8.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17497,6 +17780,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_fp8_smoke.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17514,6 +17798,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_full_ft_offload_smoke.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17540,6 +17825,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_full_ft_optimizer_windows.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17552,6 +17838,7 @@
             "backpropagate/checkpoints.py"
           ],
           "path": "tests/test_fuzz_checkpoints.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17592,6 +17879,7 @@
             "fuzz/fuzz_ui_input.py"
           ],
           "path": "tests/test_fuzz_harnesses.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17617,6 +17905,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_golden_path_smoke.py",
+          "pytestStyle": true,
           "spawns": [
             "backpropagate/__main__.py"
           ],
@@ -17628,6 +17917,7 @@
             "backpropagate/gpu_safety.py"
           ],
           "path": "tests/test_gpu_safety.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17642,6 +17932,7 @@
             "backpropagate/gpu_safety.py"
           ],
           "path": "tests/test_gpu_safety_cov_nvml.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17657,6 +17948,7 @@
             "tests/helpers/ui_auth.py"
           ],
           "path": "tests/test_host_gate.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17668,6 +17960,7 @@
             "backpropagate/slao.py"
           ],
           "path": "tests/test_hypothesis_slao.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17676,6 +17969,7 @@
             "backpropagate/__init__.py"
           ],
           "path": "tests/test_init_cov_extra.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17693,6 +17987,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_init_imports.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17715,7 +18010,8 @@
             "backpropagate/slao.py",
             "backpropagate/trainer.py"
           ],
-          "path": "tests/test_integration.py"
+          "path": "tests/test_integration.py",
+          "pytestStyle": true
         },
         {
           "exports": [
@@ -17727,6 +18023,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_kto_smoke.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17742,6 +18039,7 @@
             "backpropagate/logging_config.py"
           ],
           "path": "tests/test_logging_config.py",
+          "pytestStyle": true,
           "testFramework": "unittest"
         },
         {
@@ -17757,6 +18055,7 @@
             "backpropagate/cli.py"
           ],
           "path": "tests/test_main_entry.py",
+          "pytestStyle": true,
           "spawns": [
             "backpropagate/__main__.py"
           ],
@@ -17777,6 +18076,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_mlx_backend.py",
+          "pytestStyle": true,
           "testFramework": "unittest"
         },
         {
@@ -17795,6 +18095,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_mlx_smoke.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17809,7 +18110,8 @@
             "backpropagate/checkpoints.py",
             "backpropagate/model_card.py"
           ],
-          "path": "tests/test_model_card.py"
+          "path": "tests/test_model_card.py",
+          "pytestStyle": true
         },
         {
           "hash": "3807a79527063268f5a6021109f390c8135a4a80bb915e42db221a9e932650e1",
@@ -17824,6 +18126,7 @@
             "backpropagate/model_card.py"
           ],
           "path": "tests/test_model_card_cov_extra.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17852,6 +18155,7 @@
             "backpropagate/cli.py"
           ],
           "path": "tests/test_multi_run.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17877,6 +18181,7 @@
             "tests/test_multi_run_cov_support.py"
           ],
           "path": "tests/test_multi_run_cov_data_eval.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17888,6 +18193,7 @@
             "tests/test_multi_run_cov_support.py"
           ],
           "path": "tests/test_multi_run_cov_execute.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17903,6 +18209,7 @@
             "backpropagate/multi_run.py"
           ],
           "path": "tests/test_multi_run_cov_gpu.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17922,6 +18229,7 @@
             "backpropagate/slao.py"
           ],
           "path": "tests/test_multi_run_cov_helpers.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17934,6 +18242,7 @@
             "tests/test_multi_run_cov_support.py"
           ],
           "path": "tests/test_multi_run_cov_model_io.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17943,6 +18252,7 @@
             "tests/test_multi_run_cov_support.py"
           ],
           "path": "tests/test_multi_run_cov_peft_extraction.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17965,6 +18275,7 @@
             "tests/test_multi_run_cov_support.py"
           ],
           "path": "tests/test_multi_run_cov_resume.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -17980,6 +18291,7 @@
             "tests/test_multi_run_cov_support.py"
           ],
           "path": "tests/test_multi_run_cov_run.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18019,7 +18331,8 @@
           "importsFiles": [
             "backpropagate/multi_run.py"
           ],
-          "path": "tests/test_multi_run_extended.py"
+          "path": "tests/test_multi_run_extended.py",
+          "pytestStyle": true
         },
         {
           "exports": [
@@ -18034,6 +18347,7 @@
             "backpropagate/multi_run.py"
           ],
           "path": "tests/test_multi_run_pid_alive.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18046,6 +18360,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_offload_engine.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18065,6 +18380,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_offload_fit.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18086,6 +18402,7 @@
             "tests/helpers/trl_paths.py"
           ],
           "path": "tests/test_orpo.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18098,6 +18415,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_orpo_smoke.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18110,6 +18428,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_qlora_presets_smoke.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18156,6 +18475,7 @@
             "backpropagate/ui_app/middleware/rate_limit.py"
           ],
           "path": "tests/test_rate_limit_middleware.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18165,6 +18485,7 @@
             "backpropagate/exceptions.py"
           ],
           "path": "tests/test_reasoning.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18173,7 +18494,8 @@
             "test_pyproject_and_package_json_versions_agree"
           ],
           "hash": "dc6a5f183b39948f3ec3c57dc80bbfbdbe7a8f41a5dd506fe2d8a73ab73b1313",
-          "path": "tests/test_release_versions.py"
+          "path": "tests/test_release_versions.py",
+          "pytestStyle": true
         },
         {
           "exports": [
@@ -18199,6 +18521,7 @@
             "tests/helpers/cli_cov_support.py"
           ],
           "path": "tests/test_report_to_wandb_gate.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18228,6 +18551,7 @@
             "backpropagate/ui_app/middleware/request_logging.py"
           ],
           "path": "tests/test_request_logging_middleware.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18243,6 +18567,7 @@
             "backpropagate/ui_state.py"
           ],
           "path": "tests/test_runs_command.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18264,6 +18589,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_save_preserves_output.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18277,6 +18603,7 @@
             "backpropagate/security.py"
           ],
           "path": "tests/test_security.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18285,6 +18612,7 @@
             "backpropagate/ui_security.py"
           ],
           "path": "tests/test_security_advanced.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18315,6 +18643,7 @@
             "tests/helpers/asgi.py"
           ],
           "path": "tests/test_security_headers_middleware.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18327,6 +18656,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_simpo_smoke.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18336,6 +18666,7 @@
             "backpropagate/slao.py"
           ],
           "path": "tests/test_slao.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18345,6 +18676,7 @@
             "backpropagate/slao.py"
           ],
           "path": "tests/test_slao_cov_merger.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18354,6 +18686,7 @@
             "backpropagate/slao.py"
           ],
           "path": "tests/test_slao_cov_strategies.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18388,6 +18721,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_trainer.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18423,6 +18757,7 @@
             "tests/helpers/tiny_models.py"
           ],
           "path": "tests/test_trainer_cov_data_io.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18453,6 +18788,7 @@
             "tests/helpers/tiny_models.py"
           ],
           "path": "tests/test_trainer_cov_edges.py",
+          "pytestStyle": true,
           "testFramework": "unittest"
         },
         {
@@ -18479,6 +18815,7 @@
             "tests/helpers/tiny_models.py"
           ],
           "path": "tests/test_trainer_cov_helpers.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18503,6 +18840,7 @@
             "tests/helpers/tiny_models.py"
           ],
           "path": "tests/test_trainer_cov_init.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18528,6 +18866,7 @@
             "tests/test_trainer_cov_init.py"
           ],
           "path": "tests/test_trainer_cov_load.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18555,6 +18894,7 @@
             "tests/helpers/tiny_models.py"
           ],
           "path": "tests/test_trainer_cov_regressions.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18583,6 +18923,7 @@
             "tests/helpers/tiny_models.py"
           ],
           "path": "tests/test_trainer_cov_train.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18609,6 +18950,7 @@
             "tests/helpers/trl_paths.py"
           ],
           "path": "tests/test_trainer_simpo_kto.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18639,6 +18981,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_trust_remote_code.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18669,6 +19012,7 @@
             "tests/helpers/ws.py"
           ],
           "path": "tests/test_ui_auth_hardening.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18688,7 +19032,8 @@
             "backpropagate/ui_app/access_log.py",
             "backpropagate/ui_security.py"
           ],
-          "path": "tests/test_ui_auth_transport.py"
+          "path": "tests/test_ui_auth_transport.py",
+          "pytestStyle": true
         },
         {
           "exports": [
@@ -18701,6 +19046,7 @@
             "backpropagate/ui_security.py"
           ],
           "path": "tests/test_ui_cov_auth.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18714,6 +19060,7 @@
             "backpropagate/logging_config.py"
           ],
           "path": "tests/test_ui_cov_logging.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18735,6 +19082,7 @@
             "backpropagate/ui_app/middleware/request_logging.py"
           ],
           "path": "tests/test_ui_cov_middleware.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18781,6 +19129,7 @@
             "backpropagate/rxconfig.py"
           ],
           "path": "tests/test_ui_cov_pages.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18804,6 +19153,7 @@
             "backpropagate/ui_security.py"
           ],
           "path": "tests/test_ui_cov_security.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18819,6 +19169,7 @@
             "backpropagate/ui_security.py"
           ],
           "path": "tests/test_ui_cov_security_bugs.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18839,6 +19190,7 @@
             "backpropagate/ui_state.py"
           ],
           "path": "tests/test_ui_cov_state_bugs.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18864,6 +19216,7 @@
             "backpropagate/ui_state.py"
           ],
           "path": "tests/test_ui_cov_state_forms.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18888,6 +19241,7 @@
             "backpropagate/ui_state.py"
           ],
           "path": "tests/test_ui_cov_state_runs.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18940,6 +19294,7 @@
             "backpropagate/ui_state.py"
           ],
           "path": "tests/test_ui_dataset_page.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -18952,6 +19307,7 @@
             "backpropagate/ui_security.py"
           ],
           "path": "tests/test_ui_e2e_real_reflex.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19015,6 +19371,7 @@
             "backpropagate/vram_calibration.py"
           ],
           "path": "tests/test_ui_for_everyone.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19030,6 +19387,7 @@
             "backpropagate/ui_marker_warmup.py"
           ],
           "path": "tests/test_ui_frontend.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19062,6 +19420,7 @@
             "backpropagate/rxconfig.py"
           ],
           "path": "tests/test_ui_hub_token_memory_only.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19081,7 +19440,8 @@
           "importsFiles": [
             "backpropagate/job_events.py"
           ],
-          "path": "tests/test_ui_job_events.py"
+          "path": "tests/test_ui_job_events.py",
+          "pytestStyle": true
         },
         {
           "exports": [
@@ -19100,6 +19460,7 @@
             "backpropagate/ui_state.py"
           ],
           "path": "tests/test_ui_job_trust_boundary.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19127,6 +19488,7 @@
             "backpropagate/ui_security.py"
           ],
           "path": "tests/test_ui_jobs.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19169,6 +19531,7 @@
             "backpropagate/ui_security.py"
           ],
           "path": "tests/test_ui_jobs_hardening.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19208,6 +19571,7 @@
             "backpropagate/ui_security.py"
           ],
           "path": "tests/test_ui_jobs_p2.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19233,6 +19597,7 @@
             "backpropagate/ui_security.py"
           ],
           "path": "tests/test_ui_jobs_storage.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19248,6 +19613,7 @@
             "backpropagate/ui_marker_warmup.py"
           ],
           "path": "tests/test_ui_marker_warmup.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19264,6 +19630,7 @@
             "scripts/build_ui_frontend.py"
           ],
           "path": "tests/test_ui_offline_seed.py",
+          "pytestStyle": true,
           "spawns": [
             "backpropagate/__main__.py"
           ],
@@ -19280,7 +19647,8 @@
             "backpropagate/config.py",
             "backpropagate/ui_security.py"
           ],
-          "path": "tests/test_ui_output_dir_setting.py"
+          "path": "tests/test_ui_output_dir_setting.py",
+          "pytestStyle": true
         },
         {
           "exports": [
@@ -19307,6 +19675,7 @@
             "backpropagate/ui_state.py"
           ],
           "path": "tests/test_ui_runs_p2.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19327,6 +19696,7 @@
             "backpropagate/ui_state.py"
           ],
           "path": "tests/test_ui_runs_storage.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19349,6 +19719,7 @@
             "backpropagate/ui_state.py"
           ],
           "path": "tests/test_ui_sandbox_mediums.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19362,6 +19733,7 @@
             "backpropagate/ui_security.py"
           ],
           "path": "tests/test_ui_security.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19394,6 +19766,7 @@
             "backpropagate/ui_state.py"
           ],
           "path": "tests/test_ui_small_things.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19426,6 +19799,7 @@
             "backpropagate/ui_app/app.py"
           ],
           "path": "tests/test_ui_states.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19438,6 +19812,7 @@
             "tests/test_ui_e2e_real_reflex.py"
           ],
           "path": "tests/test_ui_v2_p1_flow.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19450,6 +19825,7 @@
             "tests/test_ui_e2e_real_reflex.py"
           ],
           "path": "tests/test_ui_v2_p2_flow.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19497,6 +19873,7 @@
             "backpropagate/ui_state.py"
           ],
           "path": "tests/test_ui_v2_p3.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19509,6 +19886,7 @@
             "tests/test_ui_e2e_real_reflex.py"
           ],
           "path": "tests/test_ui_v2_p3_flow.py",
+          "pytestStyle": true,
           "spawns": [
             "backpropagate/__main__.py"
           ],
@@ -19533,6 +19911,7 @@
             "backpropagate/rxconfig.py"
           ],
           "path": "tests/test_ui_workdir.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19543,6 +19922,7 @@
           ],
           "hash": "5060c8b49a786418bbb9e7a18a4cfbcfad1cdf696f7d115a30fb35c01be7c05c",
           "path": "tests/test_unsloth_auto_install.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19552,6 +19932,7 @@
             "backpropagate/export.py"
           ],
           "path": "tests/test_validators.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19600,6 +19981,7 @@
             "backpropagate/vram_calibration.py"
           ],
           "path": "tests/test_vram_calibration.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19646,6 +20028,7 @@
             "backpropagate/vram_calibration.py"
           ],
           "path": "tests/test_vram_calibration_edges.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19658,6 +20041,7 @@
             "tests/test_ui_e2e_real_reflex.py"
           ],
           "path": "tests/test_vram_calibration_gpu.py",
+          "pytestStyle": true,
           "spawns": [
             "backpropagate/__main__.py"
           ],
@@ -19704,6 +20088,7 @@
             "backpropagate/vram_calibration.py"
           ],
           "path": "tests/test_vram_calibration_safety.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19723,6 +20108,7 @@
             "backpropagate/export.py"
           ],
           "path": "tests/test_wave6b_cli_features.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19748,6 +20134,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_wave6b_features.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19765,6 +20152,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_wave6b_flags.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         },
         {
@@ -19788,6 +20176,7 @@
             "backpropagate/trainer.py"
           ],
           "path": "tests/test_windows_compat.py",
+          "pytestStyle": true,
           "testFramework": "pytest"
         }
       ],
@@ -22573,10 +22962,10 @@
       "to": "scripts"
     }
   ],
-  "engine": "1.26.0",
+  "engine": "1.28.0",
   "generatedFrom": {
-    "commit": "232939fdd3131f5848bd8b616e8c81eefda5c763",
-    "tracked": 786
+    "commit": "60bc34a9f12dd7658d03cf8cd3a4788e0f508192",
+    "tracked": 785
   },
   "landings": [
     {
@@ -23445,7 +23834,108 @@
       "writers": []
     }
   ],
+  "manifests": [
+    {
+      "name": "backpropagate-release-tools",
+      "path": ".github/release-tools/package.json",
+      "private": true,
+      "role": "other",
+      "roleFrom": "no workspace lists it and no install step Atlas reads runs in its directory",
+      "version": "0.0.0"
+    },
+    {
+      "name": "@mcptoolshop/backpropagate",
+      "path": "package.json",
+      "role": "root",
+      "roleFrom": "the root manifest",
+      "version": "1.9.0"
+    },
+    {
+      "name": "site",
+      "path": "site/package.json",
+      "private": true,
+      "role": "installed",
+      "roleFrom": "door Pages deploy, job build-site, step Install site dependencies: npm ci in site",
+      "version": "0.0.1"
+    }
+  ],
   "overlaps": [],
+  "packageDependencies": [
+    {
+      "field": "dependencies",
+      "kind": "registry",
+      "manifest": ".github/release-tools/package.json",
+      "name": "@cyclonedx/cyclonedx-npm",
+      "purl": "pkg:npm/%40cyclonedx/cyclonedx-npm",
+      "range": "7.0.0",
+      "version": "7.0.0",
+      "versionFrom": ".github/release-tools/package-lock.json"
+    },
+    {
+      "field": "dependencies",
+      "kind": "registry",
+      "manifest": "site/package.json",
+      "name": "@astrojs/starlight",
+      "purl": "pkg:npm/%40astrojs/starlight",
+      "range": "^0.42.0",
+      "version": "0.42.5",
+      "versionFrom": "site/package-lock.json"
+    },
+    {
+      "field": "dependencies",
+      "kind": "registry",
+      "manifest": "site/package.json",
+      "name": "@mcptoolshop/site-theme",
+      "purl": "pkg:npm/%40mcptoolshop/site-theme",
+      "range": "^2.2.0",
+      "version": "2.2.0",
+      "versionFrom": "site/package-lock.json"
+    },
+    {
+      "field": "dependencies",
+      "kind": "registry",
+      "manifest": "site/package.json",
+      "name": "@tailwindcss/vite",
+      "purl": "pkg:npm/%40tailwindcss/vite",
+      "range": "^4.2.0",
+      "version": "4.3.3",
+      "versionFrom": "site/package-lock.json"
+    },
+    {
+      "field": "dependencies",
+      "kind": "registry",
+      "manifest": "site/package.json",
+      "name": "astro",
+      "purl": "pkg:npm/astro",
+      "range": "^7.3.1",
+      "version": "7.4.11",
+      "versionFrom": "site/package-lock.json"
+    },
+    {
+      "field": "dependencies",
+      "kind": "registry",
+      "manifest": "site/package.json",
+      "name": "tailwindcss",
+      "purl": "pkg:npm/tailwindcss",
+      "range": "^4.2.0",
+      "version": "4.3.3",
+      "versionFrom": "site/package-lock.json"
+    }
+  ],
+  "packageFacts": 1,
+  "packagesPublished": [
+    {
+      "doors": [
+        "Release"
+      ],
+      "how": "named by the publish",
+      "manifest": "package.json",
+      "name": "@mcptoolshop/backpropagate",
+      "purl": "pkg:npm/%40mcptoolshop/backpropagate",
+      "repository": "https://github.com/mcp-tool-shop-org/backpropagate",
+      "version": "1.9.0"
+    }
+  ],
   "submodules": [],
   "symlinks": [],
   "testFiles": 190,

@@ -1,14 +1,14 @@
 # backpropagate: how it works
 
-Mapped at 2026-12-07 from commit 232939f by Atlas 1.26.0.
+Mapped at 2026-12-07 from commit 60bc34a by Atlas 1.28.0.
 
 ## What this is
 
 13 parts, mostly Python (273 files), shell (11), Astro (2), CSS (2), JavaScript (2) and TypeScript (2). Work enters through 13 doors; the busiest is CI, which reaches 6 parts. It publishes to npm and PyPI, and a container image. It deploys a site to GitHub Pages. People run backprop and backpropagate.
 
-## What changed since 2026-11-13 (e0f8570)
+## What changed since 2026-12-07 (232939f)
 
-Nothing structural changed since 2026-11-13; 1 file added, 1 removed and 10 changed content.
+Nothing structural changed since 2026-12-07; 1 file removed and 1 changed content.
 
 ## What comes in
 
@@ -32,7 +32,7 @@ Nothing structural changed since 2026-11-13; 1 file added, 1 removed and 10 chan
    1. Inside backpropagate/cli.py, `main` does, in order: `logging_config.py` (5 steps).
 2. That reaches fuzz (6 files).
 3. It uploads coverage to Codecov.
-4. It scans code with CodeQL.
+4. It uploads a SARIF report to code scanning.
 
 ## Who reads the results
 
@@ -56,7 +56,7 @@ CI writes nothing this map can see.
 
 **Fuzz** runs no file this map can see.
 
-**OpenSSF Scorecard** runs no file this map can see and scans code with CodeQL.
+**OpenSSF Scorecard** runs no file this map can see and uploads a SARIF report to code scanning.
 
 **backprop** (a command people run) runs backpropagate/cli.py.
 
@@ -75,9 +75,15 @@ CI writes nothing this map can see.
 
 ## What tends to change together
 
-No two source files changed together often enough to name.
+- **backpropagate/ui_app/pages/models.py** and **backpropagate/ui_app/pages/train.py** changed together in 4 of 6 commits, inside the backpropagate part.
+- **backpropagate/ui_app/pages/export.py** and **backpropagate/ui_app/pages/models.py** changed together in 4 of 7 commits, inside the backpropagate part.
+- **backpropagate/ui_app/pages/models.py** and **backpropagate/ui_app/pages/run_detail.py** changed together in 4 of 7 commits, inside the backpropagate part.
+- **backpropagate/ui_app/pages/run_detail.py** and **backpropagate/ui_app/pages/train.py** changed together in 4 of 7 commits, inside the backpropagate part.
+- **backpropagate/ui_app/pages/train.py** and **tests/test_ui_cov_pages.py** changed together in 4 of 7 commits, and the tests part imports the backpropagate part.
 
-Window: 180 days; a pair counts from 10 shared commits, since 31 source files reach 10 revisions; the floor falls to 3 when fewer than 20 do.
+Confidence is low: fewer than 20 source files reach 10 revisions in the window.
+
+Window: 180 days; a pair counts from 3 shared commits, since 5 source files reach 10 revisions; the floor rises to 10 when 25 do.
 
 ## What no test touches
 
@@ -118,5 +124,6 @@ Read those in order to follow one pull request end to end.
 - 1 write goes to a temporary directory or a path its caller passes, not to this repository.
 - There is a compose.yaml that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.
 - 1 file belongs to no part: docker/fetch_bun.py.
+- Statistics confidence is low: fewer than 20 source files reach 10 revisions in the window.
 
 Regenerate with `npx --yes @dogfood-lab/atlas map`.

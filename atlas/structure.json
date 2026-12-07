@@ -32,6 +32,10 @@
       "externals": 0,
       "files": [
         {
+          "hash": "307685f0a4a9314c21ddec341752c8f4c27916913b93d1c00fcb51ea539713ef",
+          "path": ".github/CODEOWNERS"
+        },
+        {
           "hash": "4c9a457a0053e57c2da4480d16ed3992b08bf0b2e3bfb0344c49a6ac6578a276",
           "path": ".github/ISSUE_TEMPLATE/bug_report.yml"
         },
@@ -60,7 +64,7 @@
           "path": ".github/release-tools/package.json"
         },
         {
-          "hash": "b81939b0f6c51d1378bc5133b13b098d39a7b51de003cd9686e5b280d05dbab0",
+          "hash": "3c132fc41cf258e844055200b308365cf144b37394e32a0fccdb44af091473ee",
           "path": ".github/workflows/ci.yml"
         },
         {
@@ -14811,7 +14815,7 @@
           "path": "requirements/bandit.in"
         },
         {
-          "hash": "4c22f4466094047871847f9c934f27d723f81d22e08ee5845b09974c7289637d",
+          "hash": "a2e790bde0510709717a1787516683232979ed6baafe3b423a46abf6d50f4588",
           "path": "requirements/bandit.txt"
         },
         {
@@ -14827,7 +14831,7 @@
           "path": "requirements/build-tools.in"
         },
         {
-          "hash": "0ab648dcf9e049efb6b3e07460841f539eddff4b641e8d9b3f1901aa771f1b60",
+          "hash": "369042ef4eaa6fddce022107126a2537281095226e5c6b692d5a80892f16bf12",
           "path": "requirements/build-tools.txt"
         },
         {
@@ -14839,7 +14843,7 @@
           "path": "requirements/fuzz.in"
         },
         {
-          "hash": "efdc6465edecca9682ab84e543e4e4b27f3ab1993d02e4a08bb1a08275499631",
+          "hash": "5b3568db66edc2f70a2480eb4deff46f4fb251af730d51162e49a16cb0cc9022",
           "path": "requirements/fuzz.txt"
         },
         {
@@ -14847,7 +14851,7 @@
           "path": "requirements/pip-audit.in"
         },
         {
-          "hash": "a1ba19607b3a512a7535996df490bc05d325a73e2a41c393cd3e8fc38f379cdd",
+          "hash": "cb6bd6775a6c7b9373e42d2e1723c6a70b73f6dcb537886b6dca4eda7d35d5a0",
           "path": "requirements/pip-audit.txt"
         },
         {
@@ -14863,7 +14867,7 @@
           "path": "requirements/uv.in"
         },
         {
-          "hash": "3ba85a2695c1947556a6d503fde3f3b508edf81fcf502bd012b160d03c2b64b1",
+          "hash": "bcc1a58e3319c61cf10ad82f055f213598e3fe323648cb74397f6f1c2d7067d5",
           "path": "requirements/uv.txt"
         }
       ],
@@ -14908,10 +14912,6 @@
         {
           "hash": "f5f48dc6820ad9af2a4c6cd17c3bc1a7eef4058522e3798032c57ed928d65ab6",
           "path": ".secrets.baseline"
-        },
-        {
-          "hash": "dbb3e7684bd38fe5d6b11b9c9fb5523f47e270a686aa1c7d669624cd73bcdc32",
-          "path": ".trivyignore"
         },
         {
           "hash": "08b3419e619b81777c96845a53987483fbc99869e091db87c48bba66260a3db0",
@@ -15018,7 +15018,7 @@
           "path": "logo.png"
         },
         {
-          "hash": "033014680454eef76a5f5588fcec7887b47b30b10792d2f02f49106c2f88af34",
+          "hash": "b7b2ec0aef4369777b021ec1d1bb187a62cf2509c2e97f86cf7f29de2d6da083",
           "path": "osv-scanner.toml"
         },
         {
@@ -15026,11 +15026,11 @@
           "path": "package.json"
         },
         {
-          "hash": "8348eeed0d727b346eef61cd5b39862f28bba24d77d6a7d7857f2f53ec3a2d90",
+          "hash": "16a983cee9635f9e245f226ad868bb74518418f3812debb627671c7ddd8678fc",
           "path": "pyproject.toml"
         },
         {
-          "hash": "18c7a8a1f1279a6aad861db9a3260d31dd01113a32963f1231e59a5e7d192aac",
+          "hash": "80c8d39e4d4fc1ec5d137bd2840e5878b0205a1a42bfb946479a13dd25439c4d",
           "path": "uv.lock"
         },
         {
@@ -15812,7 +15812,7 @@
           "path": "site/astro.config.mjs"
         },
         {
-          "hash": "d4a27d554f12f590ff76b0471200e8fa5f575a2368590f92d495d36d367a63d1",
+          "hash": "f5e6536c097c09fc3c8bd2486140a1054178ca398e23d503686f7d82409cec51",
           "path": "site/package-lock.json"
         },
         {
@@ -22575,7 +22575,7 @@
   ],
   "engine": "1.26.0",
   "generatedFrom": {
-    "commit": "e0f857089b6549c1de91a3e2b0ecfd25bc0c7c0d",
+    "commit": "232939fdd3131f5848bd8b616e8c81eefda5c763",
     "tracked": 786
   },
   "landings": [

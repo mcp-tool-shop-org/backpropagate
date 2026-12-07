@@ -265,13 +265,13 @@
         "path": ".github/dependabot.yml"
       },
       {
-        "commits": 2,
-        "lines": 2249,
+        "commits": 4,
+        "lines": 4418,
         "path": ".github/release-tools/package-lock.json"
       },
       {
-        "commits": 1,
-        "lines": 9,
+        "commits": 2,
+        "lines": 11,
         "path": ".github/release-tools/package.json"
       },
       {
@@ -470,8 +470,8 @@
         "path": "assets/logo.png"
       },
       {
-        "commits": 22,
-        "lines": 649,
+        "commits": 23,
+        "lines": 655,
         "path": "atlas/README.md"
       },
       {
@@ -480,18 +480,18 @@
         "path": "atlas/boundaries.yaml"
       },
       {
-        "commits": 22,
-        "lines": 2450,
+        "commits": 23,
+        "lines": 2466,
         "path": "atlas/page.json"
       },
       {
-        "commits": 22,
-        "lines": 16000,
+        "commits": 23,
+        "lines": 16207,
         "path": "atlas/statistics.json"
       },
       {
-        "commits": 22,
-        "lines": 52694,
+        "commits": 23,
+        "lines": 52732,
         "path": "atlas/structure.json"
       },
       {
@@ -2880,8 +2880,8 @@
         "path": "requirements/bandit.in"
       },
       {
-        "commits": 2,
-        "lines": 145,
+        "commits": 3,
+        "lines": 151,
         "path": "requirements/bandit.txt"
       },
       {
@@ -2900,8 +2900,8 @@
         "path": "requirements/build-tools.in"
       },
       {
-        "commits": 2,
-        "lines": 648,
+        "commits": 3,
+        "lines": 654,
         "path": "requirements/build-tools.txt"
       },
       {
@@ -2915,8 +2915,8 @@
         "path": "requirements/fuzz.in"
       },
       {
-        "commits": 2,
-        "lines": 178,
+        "commits": 3,
+        "lines": 184,
         "path": "requirements/fuzz.txt"
       },
       {
@@ -2925,8 +2925,8 @@
         "path": "requirements/pip-audit.in"
       },
       {
-        "commits": 3,
-        "lines": 434,
+        "commits": 4,
+        "lines": 446,
         "path": "requirements/pip-audit.txt"
       },
       {
@@ -2945,8 +2945,8 @@
         "path": "requirements/uv.in"
       },
       {
-        "commits": 2,
-        "lines": 25,
+        "commits": 3,
+        "lines": 65,
         "path": "requirements/uv.txt"
       },
       {
@@ -3065,8 +3065,8 @@
         "path": "site/astro.config.mjs"
       },
       {
-        "commits": 11,
-        "lines": 9215,
+        "commits": 12,
+        "lines": 10862,
         "path": "site/package-lock.json"
       },
       {
@@ -4220,9 +4220,9 @@
     "level": "full",
     "reason": "at least 30 qualifying commits, and at least 20 source files reach 10 revisions"
   },
-  "generatedAt": "2026-11-13T00:10:31.764Z",
+  "generatedAt": "2026-12-07T13:21:44.686Z",
   "generatedFrom": {
-    "commit": "e0f857089b6549c1de91a3e2b0ecfd25bc0c7c0d"
+    "commit": "232939fdd3131f5848bd8b616e8c81eefda5c763"
   },
   "pairs": [
     {
@@ -4375,43 +4375,43 @@
     {
       "a": "atlas/README.md",
       "b": "atlas/page.json",
-      "either": 18,
-      "shared": 18,
+      "either": 19,
+      "shared": 19,
       "strength": 1
     },
     {
       "a": "atlas/README.md",
       "b": "atlas/statistics.json",
-      "either": 18,
-      "shared": 18,
+      "either": 19,
+      "shared": 19,
       "strength": 1
     },
     {
       "a": "atlas/README.md",
       "b": "atlas/structure.json",
-      "either": 18,
-      "shared": 18,
+      "either": 19,
+      "shared": 19,
       "strength": 1
     },
     {
       "a": "atlas/page.json",
       "b": "atlas/statistics.json",
-      "either": 18,
-      "shared": 18,
+      "either": 19,
+      "shared": 19,
       "strength": 1
     },
     {
       "a": "atlas/page.json",
       "b": "atlas/structure.json",
-      "either": 18,
-      "shared": 18,
+      "either": 19,
+      "shared": 19,
       "strength": 1
     },
     {
       "a": "atlas/statistics.json",
       "b": "atlas/structure.json",
-      "either": 18,
-      "shared": 18,
+      "either": 19,
+      "shared": 19,
       "strength": 1
     },
     {
@@ -4439,16 +4439,16 @@
     "floor": "strong",
     "floorHeld": false,
     "floorTrigger": null,
-    "headDate": "2026-11-12T07:17:26-05:00",
+    "headDate": "2026-11-12T20:02:22-05:00",
     "inScopeFiles": 791,
     "pinnedStart": null,
     "priorFloor": "strong",
-    "qualifyingCommits": 207,
+    "qualifyingCommits": 209,
     "qualifyingMinimum": 30,
     "revisions": 5,
     "shared": 10,
     "sharedFloorUsed": 10,
-    "since": "2026-05-16T12:17:26.000Z",
+    "since": "2026-05-17T01:02:22.000Z",
     "sourceExtensions": [
       ".js",
       ".mjs",

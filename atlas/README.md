@@ -1,14 +1,14 @@
 # backpropagate: how it works
 
-Mapped at 2026-11-13 from commit e0f8570 by Atlas 1.26.0.
+Mapped at 2026-12-07 from commit 232939f by Atlas 1.26.0.
 
 ## What this is
 
 13 parts, mostly Python (273 files), shell (11), Astro (2), CSS (2), JavaScript (2) and TypeScript (2). Work enters through 13 doors; the busiest is CI, which reaches 6 parts. It publishes to npm and PyPI, and a container image. It deploys a site to GitHub Pages. People run backprop and backpropagate.
 
-## What changed since 2026-11-12 (a9a0375)
+## What changed since 2026-11-13 (e0f8570)
 
-Nothing structural changed since 2026-11-12; 1 file added and 15 changed content.
+Nothing structural changed since 2026-11-13; 1 file added, 1 removed and 10 changed content.
 
 ## What comes in
 

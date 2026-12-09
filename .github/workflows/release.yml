@@ -175,7 +175,7 @@ jobs:
               echo "::warning::npm SBOM generation skipped (non-fatal)"
           fi
 
-      - name: Create GitHub Release (idempotent)
+      - name: Create or update draft GitHub Release (idempotent)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -195,34 +195,34 @@ jobs:
             echo "See CHANGELOG.md for details." >> "${NOTES_FILE}"
           fi
 
-          # Create the release if it doesn't already exist. publish.yml fires
-          # on the `release: published` event — it'll upload PyPI + Docker as
-          # the chain reaction. (release-binaries.yml was retired in v1.3 —
-          # PyInstaller distribution is no longer part of the chain.)
-          # Skipping creation when the release exists
-          # makes this step idempotent (re-runs via workflow_dispatch, or
-          # second pushes of the same tag, no longer fail with HTTP 422
-          # "Release.tag_name already exists").
+          # Create as --draft so publish.yml can attach wheel/sdist + SLSA provenance
+          # before sealing the immutable release (`gh release edit --draft=false`).
+          # Skipping creation when the release already exists keeps workflow_dispatch
+          # re-runs idempotent.
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
             echo "Release ${GITHUB_REF_NAME} already exists; skipping create."
           else
             gh release create "${GITHUB_REF_NAME}" \
+              --draft \
               --title "Backpropagate ${GITHUB_REF_NAME}" \
               --notes-file "${NOTES_FILE}" \
               --verify-tag
           fi
 
-      # CIDOCS-F-004 — attach SBOM(s) to the GH Release. Done AFTER the
-      # release exists per memory: release-yml-must-create-gh-release-
-      # before-uploading-assets (gh release upload to a missing release
-      # fails with "release not found"). `--clobber` keeps the upload
-      # idempotent on workflow_dispatch re-runs.
-      - name: Attach SBOMs to GH Release
+      # CIDOCS-F-004 — attach SBOM(s) to the draft GH Release before publish.yml
+      # seals it. Only uploads when isDraft == true so re-runs against an already
+      # sealed immutable release do not fail.
+      - name: Attach SBOMs to draft GH Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
+          IS_DRAFT="$(gh release view "${GITHUB_REF_NAME}" --json isDraft --jq '.isDraft' 2>/dev/null || echo 'missing')"
+          if [ "${IS_DRAFT}" != "true" ]; then
+            echo "::notice::Release ${GITHUB_REF_NAME} is not a draft (isDraft=${IS_DRAFT}); skipping SBOM upload."
+            exit 0
+          fi
           if [ -f backpropagate-sbom.cdx.json ]; then
             gh release upload "${GITHUB_REF_NAME}" backpropagate-sbom.cdx.json --clobber
           else

@@ -226,10 +226,9 @@ jobs:
           cd dist
           echo "${HASHES}" | base64 -d | sha256sum --check --strict
 
-      # The Release already exists: release.yml creates it and this workflow
-      # runs after it (workflow_run), or a person cut it by hand (release:
-      # published). --clobber makes a re-run replace its own files and nothing
-      # else: no other asset on the Release is touched.
+      # The Release exists as a draft (created by release.yml) or already
+      # published (manual release: published). Only upload to a draft release
+      # so immutable releases are never mutated after publication.
       - name: Upload to the Release
         shell: bash
         env:
@@ -237,7 +236,15 @@ jobs:
           TAG: ${{ needs.build.outputs.tag }}
         run: |
           set -euo pipefail
-          gh release upload "${TAG}" dist/* --clobber --repo "${GITHUB_REPOSITORY}"
+          IS_DRAFT="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq '.isDraft' 2>/dev/null || echo 'missing')"
+          if [ "${IS_DRAFT}" = "true" ]; then
+            gh release upload "${TAG}" dist/* --clobber --repo "${GITHUB_REPOSITORY}"
+          elif [ "${IS_DRAFT}" = "false" ]; then
+            echo "::notice::Immutable release ${TAG} is already published; skipping dist upload."
+          else
+            echo "::error::GitHub Release ${TAG} not found."
+            exit 1
+          fi
 
   # SLSA Build L3 provenance for dist/*, from the slsa-github-generator generic
   # generator. It signs with this run's OIDC identity (Sigstore), records the
@@ -274,6 +281,7 @@ jobs:
       base64-subjects: ${{ needs.build.outputs.hashes }}
       upload-assets: true
       upload-tag-name: ${{ needs.build.outputs.tag }}
+      draft-release: true
       continue-on-error: true
 
   provenance-status:
@@ -388,3 +396,29 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           provenance: true
           sbom: true
+
+  publish-release:
+    name: Seal immutable GitHub Release
+    needs: [build, publish-pypi, attach-dist, provenance-status, docker]
+    if: ${{ !cancelled() && needs.build.outputs.tag != '' && needs.publish-pypi.result == 'success' && needs.attach-dist.result == 'success' && needs.docker.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish draft GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          IS_DRAFT="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq '.isDraft' 2>/dev/null || echo 'missing')"
+          if [ "${IS_DRAFT}" = "true" ]; then
+            gh release edit "${TAG}" --draft=false --repo "${GITHUB_REPOSITORY}"
+            echo "Published and sealed immutable release ${TAG}."
+          elif [ "${IS_DRAFT}" = "false" ]; then
+            echo "Release ${TAG} is already published."
+          else
+            echo "::error::GitHub Release ${TAG} not found."
+            exit 1
+          fi

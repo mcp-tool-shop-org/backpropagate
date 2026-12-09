@@ -266,6 +266,24 @@ def test_the_slot_stays_busy_until_the_process_exits(box, tmp_path):
     manager.start(_spec(data))  # the process is gone: the slot is free
 
 
+def test_job_id_collision_retries_without_reusing_run_dir(box, tmp_path, monkeypatch):
+    _sandbox, data, _outside = box
+    proc = _Proc(alive=False)
+    manager, _captured = _manager(tmp_path, proc=proc)
+    first = manager.start(_spec(data))
+
+    ids = iter([first.job_id, f"{first.job_id}_fresh"])
+    monkeypatch.setattr(ui_jobs, "_mint_job_id", lambda _clock: next(ids))
+    second = manager.start(_spec(data))
+    assert second.job_id == f"{first.job_id}_fresh"
+    assert second.run_dir != first.run_dir
+
+    # Exhausting retries must still refuse rather than sharing an existing folder.
+    monkeypatch.setattr(ui_jobs, "_mint_job_id", lambda _clock: first.job_id)
+    with pytest.raises(FileExistsError):
+        manager.start(_spec(data))
+
+
 def test_a_slow_preflight_does_not_hold_the_lock(box, tmp_path, monkeypatch):
     _sandbox, data, _outside = box
     manager, _captured = _manager(tmp_path)

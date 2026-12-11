@@ -7944,6 +7944,96 @@ def cmd_ollama_shelf(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_colab_plan(args: argparse.Namespace) -> int:
+    """Handle `backprop colab plan` — build a $0.00 T4/2x-T4 colab-runner v0.4.0 shard workspace."""
+    import json
+
+    from . import colab as colab_mod
+
+    try:
+        raw_seeds = [s.strip() for s in str(args.seeds).split(",") if s.strip()]
+        seeds = [int(s) for s in raw_seeds]
+    except ValueError:
+        _print_error(f"Invalid --seeds value {args.seeds!r}: expected comma-separated integers.")
+        return EXIT_USER_ERROR
+
+    try:
+        plan = colab_mod.build_colab_train_workspace(
+            args.out,
+            model=args.model,
+            dataset=args.dataset,
+            seeds=seeds,
+            card=args.card,
+            shape=args.shape,
+            shards=args.shards,
+            workers=args.workers,
+            cap=args.cap,
+            max_rate=args.max_rate,
+            wall_s=args.wall_s,
+            steps=args.steps,
+            lora_r=args.lora_r,
+        )
+    except (ValueError, OSError) as exc:
+        _print_error(str(exc))
+        return EXIT_USER_ERROR
+
+    print(json.dumps(plan, indent=2))
+    return EXIT_OK
+
+
+def cmd_colab_run(args: argparse.Namespace) -> int:
+    """Handle `backprop colab run` — execute a Colab shard workspace via colab-runner."""
+    import json
+
+    from . import colab as colab_mod
+
+    out_path = Path(args.out).resolve()
+    spec_path = Path(args.spec).resolve() if args.spec else (out_path / "colab-window.toml")
+    try:
+        res = colab_mod.run_colab_shard_run(
+            spec_path,
+            out_path / "shards",
+            shards=args.shards,
+            workers=args.workers,
+            card=args.card,
+            shape=args.shape,
+            cap=args.cap,
+            max_rate=args.max_rate,
+            wall_s=args.wall_s,
+            dry=bool(args.dry),
+            local_cpu=bool(args.local_cpu),
+            resume=bool(args.resume),
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        _print_error(str(exc))
+        return EXIT_USER_ERROR
+    except RuntimeError as exc:
+        _print_error(str(exc))
+        return EXIT_RUNTIME_ERROR
+
+    print(json.dumps(res, indent=2))
+    return EXIT_OK
+
+
+def cmd_colab_merge(args: argparse.Namespace) -> int:
+    """Handle `backprop colab merge` — merge shard_output.jsonl files from completed shards."""
+    import json
+
+    from . import colab as colab_mod
+
+    out_path = Path(args.out).resolve()
+    shards_dir = (out_path / "shards") if (out_path / "shards").is_dir() else out_path
+    merged_dest = Path(args.merged_out).resolve() if args.merged_out else (out_path / "merged_shards.jsonl")
+    try:
+        merged = colab_mod.merge_colab_shard_outputs(shards_dir, merged_dest)
+    except (ValueError, FileNotFoundError, OSError) as exc:
+        _print_error(str(exc))
+        return EXIT_USER_ERROR
+
+    print(json.dumps(merged, indent=2))
+    return EXIT_OK if merged["ok"] else EXIT_USER_ERROR
+
+
 # =============================================================================
 # PARSER
 # =============================================================================
@@ -8043,6 +8133,7 @@ Subcommands (grouped by workflow):
     train           Train a model (single run)
     multi-run       SLAO multi-run training with LoRA merging
     resume          Resume a crashed / interrupted training run
+    colab           Plan, run, or merge sharded QLoRA fine-tuning on Google Colab (T4 / 2x T4)
     replay          Re-run an existing run with the same config (fresh run_id)
 
   Inspection:
@@ -10468,6 +10559,62 @@ UNMERGED adapter-on-base path (the adapter shelf) use `backprop export
         return EXIT_USER_ERROR
 
     ollama_parser.set_defaults(func=_ollama_no_subcommand)
+
+    # -------------------------------------------------------------------------
+    # COLAB SUBCOMMAND (Google Colab Compute Units T4 / 2x T4 sharding)
+    # -------------------------------------------------------------------------
+    colab_parser = subparsers.add_parser(
+        "colab",
+        help="Plan, run, or merge sharded QLoRA fine-tuning on Google Colab Compute Units (T4 fp16 / 2x T4)",
+        description=(
+            "Generate colab-runner >= 0.4.0 shard workspaces and delegate execution to "
+            "Google Colab GPUs (defaults to T4 16GB fp16 with 2x T4 horizontal sharding)."
+        ),
+        parents=[_common],
+    )
+    colab_sub = colab_parser.add_subparsers(dest="colab_command", help="Colab sharding commands")
+
+    colab_plan = colab_sub.add_parser("plan", help="Generate a $0.00 T4 / 2x T4 Colab shard workspace", parents=[_common])
+    colab_plan.add_argument("--model", required=True, help="Base HuggingFace model ID")
+    colab_plan.add_argument("--data", "--dataset", dest="dataset", required=True, help="Dataset ID or path")
+    colab_plan.add_argument("--out", "-o", required=True, help="Output directory for colab-window.toml + jobs.json")
+    colab_plan.add_argument("--seeds", default="42,43", help="Comma-separated training seeds to shard (default: 42,43)")
+    colab_plan.add_argument("--card", default="T4", help="Colab accelerator (T4 default, L4, A100, G4, CPU)")
+    colab_plan.add_argument("--shape", default=None, help="VM memory shape (standard|high-mem; auto-guarded on L4/G4)")
+    colab_plan.add_argument("--shards", type=int, default=None, help="Horizontal shard count (default: min(len(seeds), pool_ceiling))")
+    colab_plan.add_argument("--workers", type=int, default=None, help="Concurrent Colab VMs (default: card pool ceiling)")
+    colab_plan.add_argument("--cap", type=float, default=4.0, help="Hard total Compute Unit cap across all shards (default: 4.0)")
+    colab_plan.add_argument("--max-rate", dest="max_rate", type=float, default=None, help="Launch-time max CU/hr rate ceiling")
+    colab_plan.add_argument("--wall-s", dest="wall_s", type=int, default=3600, help="Hard wall-clock limit per shard in seconds")
+    colab_plan.add_argument("--steps", type=int, default=100, help="Training steps per job (default: 100)")
+    colab_plan.add_argument("--lora-r", dest="lora_r", type=int, default=16, help="LoRA rank (default: 16)")
+    colab_plan.set_defaults(func=cmd_colab_plan)
+
+    colab_run = colab_sub.add_parser("run", help="Run a Colab shard workspace via colab-runner shard run", parents=[_common])
+    colab_run.add_argument("--out", "-o", required=True, help="Workspace directory containing colab-window.toml")
+    colab_run.add_argument("--spec", default=None, help="Explicit path to colab-window.toml")
+    colab_run.add_argument("--card", default="T4", help="Colab accelerator (default: T4)")
+    colab_run.add_argument("--shape", default=None, help="VM memory shape (standard|high-mem)")
+    colab_run.add_argument("--shards", type=int, default=2, help="Number of shards (default: 2)")
+    colab_run.add_argument("--workers", type=int, default=None, help="Concurrent Colab VMs")
+    colab_run.add_argument("--cap", type=float, default=4.0, help="Hard total Compute Unit cap")
+    colab_run.add_argument("--max-rate", dest="max_rate", type=float, default=None, help="Launch-time max CU/hr rate ceiling")
+    colab_run.add_argument("--wall-s", dest="wall_s", type=int, default=None, help="Wall-clock cap in seconds")
+    colab_run.add_argument("--dry", action="store_true", help="Validate plan without provisioning Colab VMs ($0.00)")
+    colab_run.add_argument("--local-cpu", dest="local_cpu", action="store_true", help="Run shard workers locally on CPU ($0.00)")
+    colab_run.add_argument("--resume", action="store_true", help="Resume incomplete shards")
+    colab_run.set_defaults(func=cmd_colab_run)
+
+    colab_merge = colab_sub.add_parser("merge", help="Merge shard_output.jsonl files from completed shards", parents=[_common])
+    colab_merge.add_argument("--out", "-o", required=True, help="Workspace or shards directory")
+    colab_merge.add_argument("--merged-out", dest="merged_out", default=None, help="Destination JSONL path")
+    colab_merge.set_defaults(func=cmd_colab_merge)
+
+    def _colab_no_subcommand(args: argparse.Namespace) -> int:  # noqa: ARG001
+        colab_parser.print_help(sys.stderr)
+        return EXIT_USER_ERROR
+
+    colab_parser.set_defaults(func=_colab_no_subcommand)
 
     return parser
 

@@ -510,6 +510,67 @@ backprop estimate-vram --json                                # machine-readable
 
 Useful before starting a long training run on a card you haven't profiled, or while sizing infra spend.
 
+## `backprop colab`
+
+Generate, execute, and merge horizontal Google Colab Compute Units (`colab-runner >= 0.4.0`) fine-tuning workspaces. Defaults to `T4` (`fp16` 4-bit QLoRA on `sm_75`, `pool_ceiling = 2`) for **`2x T4` horizontal task sharding** and guards Standard-only shapes (`L4` / `G4`).
+
+```bash
+# Plan a 2x T4 sharded QLoRA sweep ($0.00)
+backprop colab plan --model Qwen/Qwen2.5-7B-Instruct --dataset data.jsonl --seeds 42,43 --out ./colab-run
+
+# Dry-run or local CPU verify via colab-runner ($0.00)
+backprop colab run --out ./colab-run --dry
+backprop colab run --out ./colab-run --local-cpu
+
+# Deterministically merge collected shard outputs
+backprop colab merge --out ./colab-run
+```
+
+### `backprop colab plan`
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--model`, `-m` | **required** | Model name or local path to fine-tune. |
+| `--data`, `--dataset`, `-d` | **required** | Training dataset path or HuggingFace repo ID. |
+| `--out`, `-o` | `./colab-run` | Output workspace directory (`colab-window.toml`, `jobs.json`, `run_backprop_shard.py`, `shard_plan.json`). |
+| `--seeds` | `42,43` | Comma-separated seed list to shard horizontally across workers. |
+| `--card` | `T4` | Colab card (`T4`, `L4`, `A100`, `G4`, `CPU`). `T4` auto-selects `fp16` 4-bit QLoRA (`sm_75`). |
+| `--shape` | unset (card default) | Runtime shape (`standard` or `high-mem`; Standard-only cards downgrade safely). |
+| `--shards` | unset (auto) | Total horizontal shards (`min(len(seeds), pool_ceiling)`). |
+| `--workers` | unset (card ceiling) | Concurrent Colab VMs (clamped to the card's pool ceiling, e.g. `2` for `T4`). |
+| `--cap` | `4.0` | Total Compute Units (CU) budget cap across all shards. |
+| `--max-rate` | unset (card rate) | Launch-time CU/hr rate ceiling. |
+| `--wall-s` | `3600` | Per-shard wall-clock timeout in seconds (`>= 60`). |
+| `--steps` | `100` | Training steps per shard job. |
+| `--lora-r` | `16` | LoRA rank per shard job. |
+| `--json` | off | Print the shard plan JSON to stdout. |
+
+### `backprop colab run`
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--spec` | unset (`<out>/colab-window.toml`) | Path to a generated `colab-window.toml` manifest. |
+| `--out`, `-o` | `./colab-run` | Workspace directory containing `colab-window.toml` and `shards/`. |
+| `--card` | `T4` | Colab card override (`T4`, `L4`, `A100`, `G4`, `CPU`). |
+| `--shape` | unset (card default) | Runtime shape (`standard` or `high-mem`). |
+| `--shards` | `2` | Total shards to execute. |
+| `--workers` | unset (card ceiling) | Concurrent worker VMs. |
+| `--cap` | `4.0` | Total CU cap across the shard pool. |
+| `--max-rate` | unset | Optional launch-time CU/hr ceiling. |
+| `--wall-s` | unset | Optional per-shard wall-clock limit in seconds. |
+| `--dry` | off | Validate spec and print the shard execution plan at `$0.00`. |
+| `--local-cpu` | off | Execute the shard worker locally on CPU at `$0.00`. |
+| `--resume` | off | Resume an interrupted shard run via `colab_runner shard run --resume`. |
+| `--json` | off | Print the run summary JSON to stdout. |
+
+### `backprop colab merge`
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--out`, `-o` | `./colab-run` | Workspace directory containing `shards/shard_*/outputs/`. |
+| `--merged-out` | unset (`<out>/merged_shards.jsonl`) | Destination path for the deduplicated, deterministically sorted JSONL output. |
+| `--json` | off | Print the merge receipt JSON to stdout. |
+
 ## See also
 
 - [Error codes](/backpropagate/handbook/error-codes/) — what each structured code means.

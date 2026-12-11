@@ -151,6 +151,11 @@ backprop train --data quickstart.jsonl --model Qwen/Qwen2.5-7B-Instruct --steps 
 backprop generate ./output "What is Python?"      # did it learn anything?
 backprop export ./output --format gguf --quantization q4_k_m --ollama --ollama-name my-first-finetune
 ollama run my-first-finetune
+
+# Or shard QLoRA sweeps across 2x T4 Google Colab Compute Units (colab-runner >= 0.4.0, fp16 on sm_75)
+backprop colab plan --model Qwen/Qwen2.5-7B-Instruct --data quickstart.jsonl --seeds 42,43 --out ./colab-run
+backprop colab run  --out ./colab-run --dry
+backprop colab merge --out ./colab-run
 ```
 
 `backprop train` writes the adapter to `./output` (change it with `--output`). In Python the same thing is:

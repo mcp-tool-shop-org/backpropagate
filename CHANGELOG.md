@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-11
+
+### Added
+- **Google Colab Compute Units `T4` `fp16` QLoRA & `2x T4` horizontal sharding (`backpropagate/colab.py`, #358):**
+  - Added `backprop colab plan`, `backprop colab run`, and `backprop colab merge` wired to `colab-runner >= 0.4.0` (`--spec`, `--out-dir`, `shards/shard_XX/collected/`).
+  - Defaults to `T4` (`16 GB`, `fp16` 4-bit QLoRA on `sm_75`, `pool_ceiling = 2`) for horizontal `2x T4` multi-seed QLoRA sweeps, guards Standard-only runtime shapes (`L4` / `G4`), supports `$0.00` `--dry` / `--local-cpu` verification, and documents all subcommands and flags in `site/src/content/docs/handbook/cli-reference.md`.
+
+### Fixed
+- **UI job ID collision hardening (#357):** Widened job ID entropy and added retry on `run_dir` collision.
+
 ## [1.9.1] - 2026-12-08
 
 ### Security

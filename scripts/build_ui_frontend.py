@@ -10,10 +10,14 @@ workdir at first launch::
                        web.zip hash
         web.zip        the complete Reflex .web tree, zipped WITHOUT the
                        machine-local install-cache marker (regenerated at
-                       seed time). Zipped because the raw node_modules tails
-                       exceed MAX_PATH under the WindowsApps install prefix
-                       (LongPathsEnabled=0) — extraction happens in the
-                       per-user workdir where the depth budget holds.
+                       seed time) and WITHOUT node_modules build-tool shims
+                       (node_modules/.bin/*.exe|.cmd, node_modules/@esbuild/
+                       **/esbuild.exe — see _is_pruned_node_modules_shim)
+                       the prebuilt page never executes. Zipped because the
+                       raw node_modules tails exceed MAX_PATH under the
+                       WindowsApps install prefix (LongPathsEnabled=0) —
+                       extraction happens in the per-user workdir where the
+                       depth budget holds.
         bun/bun.exe    pinned bun-windows-x64 build, SHA-256 verified
 
 How: stage a throwaway dir holding a stub rxconfig (rendered from the shipped
@@ -75,6 +79,73 @@ WEB_DEPTH_BUDGET = 259 - RUNTIME_PREFIX_MODEL
 def web_depth_budget() -> int:
     """Max chars a .web member path may occupy (modeled worst runtime prefix)."""
     return WEB_DEPTH_BUDGET
+
+
+# node_modules build-tool shims the prebuilt page never executes: the seed
+# step only ever extracts .web and serves the already-built `.web/build`
+# output through reflex's prod server (setup_frontend_prod -> build() does
+# the compiling; nothing at serve time re-execs vite/esbuild/rollup/
+# prettier/etc.). WACK's "Archive files usage" check flags any .exe/.cmd it
+# cannot explain, and these two spots are exactly the ones it found:
+#   - node_modules/.bin/*.exe|.cmd: the npm/bun "isolated" linker's wrapper
+#     shims for every CLI-publishing dependency (vite, esbuild, rollup,
+#     prettier, ...).
+#   - node_modules/@esbuild/win32-x64/esbuild.exe: esbuild's native
+#     per-platform binary, installed as its own optional-dependency package
+#     (not reachable through .bin on this platform's layout).
+# Matched by substring on the POSIX-normalized relative path so nesting
+# depth (bun's isolated linker nests co-dependency copies many levels deep,
+# per the MAX_PATH model above) does not matter.
+def _is_pruned_node_modules_shim(rel: str) -> bool:
+    """True for a node_modules build-tool shim web.zip must not ship."""
+    posix = "/" + rel.replace("\\", "/")
+    lower = posix.lower()
+    if "/node_modules/.bin/" in posix and lower.endswith((".exe", ".cmd")):
+        return True
+    return "/node_modules/@esbuild/" in posix and lower.endswith(".exe")
+
+
+def web_zip_members(web_dir: Path) -> list[Path]:
+    """Files web.zip ships: every file under ``web_dir`` except the
+    machine-local install-cache marker (regenerated at seed time) and the
+    node_modules build-tool shims pruned by `_is_pruned_node_modules_shim`.
+    """
+    members: list[Path] = []
+    for file in sorted(web_dir.rglob("*")):
+        if not file.is_file():
+            continue
+        if file.name == "reflex.install_frontend_packages.cached":
+            continue  # machine-local install marker — regenerated at seed
+        rel = file.relative_to(web_dir).as_posix()
+        if _is_pruned_node_modules_shim(rel):
+            continue
+        members.append(file)
+    return members
+
+
+def build_web_zip(web_dir: Path, zip_path: Path) -> dict:
+    """Zip a built ``.web`` tree into ``zip_path``, pruning build-only shims.
+
+    Returns ``{"sha256", "members", "pruned_shims"}`` for the caller's
+    payload.json / progress logging.
+    """
+    members = web_zip_members(web_dir)
+    all_files = [f for f in web_dir.rglob("*") if f.is_file()]
+    pruned = sum(
+        1
+        for f in all_files
+        if f.name != "reflex.install_frontend_packages.cached"
+        and _is_pruned_node_modules_shim(f.relative_to(web_dir).as_posix())
+    )
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for file in members:
+            zf.write(file, file.relative_to(web_dir).as_posix())
+    return {
+        "sha256": hashlib.sha256(zip_path.read_bytes()).hexdigest(),
+        "members": len(members),
+        "pruned_shims": pruned,
+    }
 
 
 def _free_port() -> int:
@@ -247,18 +318,22 @@ def main(argv: list[str] | None = None) -> int:
     # Ship zipped: the raw tree's node_modules tails (~180 chars relative to
     # the payload root) would exceed MAX_PATH under the ~86-char WindowsApps
     # install prefix. The seed step extracts into the per-user workdir, where
-    # the producer-side depth budget (below) holds.
+    # the producer-side depth budget (below) holds. build_web_zip also prunes
+    # node_modules build-tool shims (vite/esbuild/.../*.exe|.cmd under
+    # node_modules/.bin, esbuild's native binary under node_modules/@esbuild)
+    # that the prebuilt page never executes — see _is_pruned_node_modules_shim.
     zip_path = payload_root / "web.zip"
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for file in sorted((staging / ".web").rglob("*")):
-            if file.name == "reflex.install_frontend_packages.cached":
-                continue  # machine-local install marker — regenerated at seed
-            if file.is_file():
-                zf.write(file, file.relative_to(staging / ".web").as_posix())
-    web_zip_sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+    web_dir = staging / ".web"
+    zip_info = build_web_zip(web_dir, zip_path)
+    web_zip_sha = zip_info["sha256"]
+    print(
+        f"      web.zip: {zip_info['members']} files, "
+        f"{zip_info['pruned_shims']} build-tool shims pruned",
+        flush=True,
+    )
 
     deepest_member = max(
-        (str(p.relative_to(staging / ".web")).replace("\\", "/") for p in (staging / ".web").rglob("*") if p.is_file()),
+        (str(p.relative_to(web_dir)).replace("\\", "/") for p in web_zip_members(web_dir)),
         key=len,
         default="",
     )
@@ -283,6 +358,8 @@ def main(argv: list[str] | None = None) -> int:
         "bun_sha256": hashlib.sha256((payload_root / "bun" / "bun.exe").read_bytes()).hexdigest(),
         "bun_note": f"bun.exe bytes verified against pinned zip hash {BUN_WINDOWS_SHA256}",
         "web_zip_sha256": web_zip_sha,
+        "web_zip_members": zip_info["members"],
+        "web_zip_pruned_shims": zip_info["pruned_shims"],
         "deepest_web_member": deepest,
         "built_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }

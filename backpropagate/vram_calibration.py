@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -229,6 +230,15 @@ GENERIC_GIB_CEILING = 256.0
 GENERIC_LIN_BYTES_CEILING = 16.0 * 1024 ** 2
 
 
+_TERM_UNITS: dict[str, str] = {
+    "load_gib": "GiB",
+    "floor_gib": "GiB",
+    "fixed_gib": "GiB",
+    "lin_bytes": "bytes/token",
+    "quad_bytes": "bytes/token^2",
+}
+
+
 class PhysicalBoundViolation(CalibrationError):
     """A fitted calibration term could not physically be true for this
     model: it exceeds a ceiling derived from dtype byte widths and (when
@@ -237,9 +247,10 @@ class PhysicalBoundViolation(CalibrationError):
     Raised instead of silently storing a fit that absorbed a cost the
     formula does not model. Carries the exact field that overflowed
     (``term``, one of ``load_gib`` / ``floor_gib`` / ``lin_bytes`` /
-    ``fixed_gib``), its fitted ``value``, the ``ceiling`` it exceeded and
-    the ``formula`` used to derive that ceiling, so the message and a
-    caller's structured handling both name the problem precisely.
+    ``quad_bytes`` / ``fixed_gib``), its fitted ``value``, the ``ceiling``
+    it exceeded and the ``formula`` used to derive that ceiling, so the
+    message and a caller's structured handling both name the problem
+    precisely.
     """
 
     def __init__(self, term: str, value: float, ceiling: float, formula: str) -> None:
@@ -247,21 +258,54 @@ class PhysicalBoundViolation(CalibrationError):
         self.value = value
         self.ceiling = ceiling
         self.formula = formula
+        unit = _TERM_UNITS.get(term, "")
+        unit_suffix = f" {unit}" if unit else ""
+        if not _finite_number(value) or value < 0:
+            detail = f"calibration term {term!r}={value!r} is invalid ({formula})."
+        else:
+            detail = (
+                f"calibration term {term!r}={value!r} exceeds its physical ceiling "
+                f"{ceiling:.4f}{unit_suffix} ({formula})."
+            )
         super().__init__(
-            f"calibration term {term!r}={value!r} exceeds its physical ceiling "
-            f"{ceiling:.4f} GiB ({formula}). The fit likely absorbed a cost that "
+            f"{detail} The fit likely absorbed a cost that "
             "was not modelled; it was not saved."
         )
 
 
 def _finite_number(value: Any) -> bool:
-    import math
-
     return (
         isinstance(value, (int, float))
         and not isinstance(value, bool)
         and math.isfinite(value)
     )
+
+
+def _logical_param_count(net: Any) -> int:
+    """Count logical model parameters even when weights are 4-bit packed.
+
+    bitsandbytes ``Params4bit`` packs two 4-bit weights per ``uint8``
+    storage element, so ``p.numel()`` is half the logical parameter count.
+    Using the unquantized ``quant_state.shape`` (falling back to
+    ``2 * p.numel()`` for ``Params4bit`` without a populated ``quant_state``)
+    keeps the ``load_gib`` physical ceiling anchored to the true model size.
+    """
+    total = 0
+    for p in net.parameters():
+        numel = int(p.numel())
+        qs = getattr(p, "quant_state", None)
+        shape = getattr(qs, "shape", None) if qs is not None else None
+        if shape is not None:
+            try:
+                logical = math.prod(int(d) for d in shape)
+            except (TypeError, ValueError):
+                logical = numel
+            total += max(numel, logical)
+        elif type(p).__name__ == "Params4bit":
+            total += numel * 2
+        else:
+            total += numel
+    return total
 
 
 def _require_finite_nonneg(term: str, value: float) -> None:
@@ -297,6 +341,8 @@ def check_physical_bounds(
       checkpointing off, every layer's activations kept) plus a margin --
       see ``LIN_BYTES_MARGIN``. Skipped when ``cal.lin_bytes`` is ``None``
       (no informative probe fitted this card; see ``Calibration.rows_gib``).
+    * ``quad_bytes``: must be ``0.0`` when present (kept only for stored-format
+      compatibility; skipped when ``None``).
     * ``fixed_gib``: must be exactly ``0.0`` for ``mode="lora"`` (the
       adapter's own cost is added separately, from an exact parameter
       count); for ``mode="full"`` it is bounded by
@@ -316,6 +362,15 @@ def check_physical_bounds(
     _require_finite_nonneg("fixed_gib", cal.fixed_gib)
     if cal.lin_bytes is not None:
         _require_finite_nonneg("lin_bytes", cal.lin_bytes)
+    if cal.quad_bytes is not None:
+        _require_finite_nonneg("quad_bytes", cal.quad_bytes)
+        if cal.quad_bytes != 0.0:
+            raise PhysicalBoundViolation(
+                "quad_bytes",
+                cal.quad_bytes,
+                0.0,
+                "quad_bytes is kept only for stored-format compatibility and must be 0.0",
+            )
 
     have_shape = hidden_size is not None and vocab_size is not None and hidden_size > 0 and vocab_size > 0
     have_params = params is not None and params > 0
@@ -1003,7 +1058,7 @@ def _child(payload: dict[str, Any]) -> int:  # pragma: no cover - GPU only (test
     load_gib = torch.cuda.memory_allocated() / GIB
     net = trainer._model
     trainable = sum(p.numel() for p in net.parameters() if p.requires_grad)
-    model_params = sum(p.numel() for p in net.parameters())
+    model_params = _logical_param_count(net)
     cfg = net.config
     hidden = int(cfg.hidden_size)
     vocab_size = int(cfg.vocab_size)

@@ -475,3 +475,68 @@ def test_finite_number_helper_rejects_bool_and_non_numeric():
     assert vc._finite_number("1.0") is False
     assert vc._finite_number(math.nan) is False
     assert vc._finite_number(math.inf) is False
+
+
+# ---- unit formatting, quad_bytes enforcement, and 4-bit logical param count ----------
+
+
+def test_violation_message_uses_matching_units_and_clean_nonfinite_wording():
+    lin_ceiling = _lin_ceiling(LLAMA_1B)
+    with pytest.raises(vc.PhysicalBoundViolation) as exc_lin:
+        vc.check_physical_bounds(_cal(lin_bytes=lin_ceiling * 1.1), **LLAMA_1B)
+    msg_lin = str(exc_lin.value)
+    assert "bytes/token" in msg_lin
+    assert "GiB" not in msg_lin
+
+    with pytest.raises(vc.PhysicalBoundViolation) as exc_nan:
+        vc.check_physical_bounds(_cal(load_gib=float("nan")), **LLAMA_1B)
+    msg_nan = str(exc_nan.value)
+    assert "must be a finite number" in msg_nan
+    assert "exceeds its physical ceiling" not in msg_nan
+
+    with pytest.raises(vc.PhysicalBoundViolation) as exc_neg:
+        vc.check_physical_bounds(_cal(lin_bytes=-5.0), **LLAMA_1B)
+    msg_neg = str(exc_neg.value)
+    assert "must not be negative" in msg_neg
+    assert "exceeds its physical ceiling" not in msg_neg
+
+
+@pytest.mark.parametrize("bad", [0.01, float("nan"), float("inf"), -1.0])
+def test_quad_bytes_nonzero_or_invalid_is_rejected(bad):
+    cal = _cal(quad_bytes=bad)
+    with pytest.raises(vc.PhysicalBoundViolation) as excinfo:
+        vc.check_physical_bounds(cal, **LLAMA_1B)
+    assert excinfo.value.term == "quad_bytes"
+    if isinstance(bad, float) and math.isfinite(bad) and bad > 0:
+        assert "bytes/token^2" in str(excinfo.value)
+
+
+def test_logical_param_count_unpacks_4bit_quantized_parameters():
+    class _PlainParam:
+        def __init__(self, n: int) -> None:
+            self._n = n
+
+        def numel(self) -> int:
+            return self._n
+
+    class _QuantState:
+        def __init__(self, shape: tuple[int, ...]) -> None:
+            self.shape = shape
+
+    class Params4bit:
+        def __init__(self, packed_n: int, shape: tuple[int, ...] | None = None) -> None:
+            self._n = packed_n
+            self.quant_state = _QuantState(shape) if shape is not None else None
+
+        def numel(self) -> int:
+            return self._n
+
+    class _FakeNet:
+        def parameters(self):
+            return [
+                _PlainParam(1000),  # embeddings / norms (unquantized)
+                Params4bit(500, shape=(50, 20)),  # 1000 logical params packed in 500 uint8s
+                Params4bit(250, shape=None),  # fallback: 2x packed numel = 500
+            ]
+
+    assert vc._logical_param_count(_FakeNet()) == 2500

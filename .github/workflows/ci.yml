@@ -1093,23 +1093,18 @@ jobs:
         # tab via SARIF upload. The CRITICAL-only gate below provides
         # the real floor in v1.1.2.
         #
-        # .trivyignore was RECREATED 2026-10-01 with one entry, CVE-2026-9856
-        # (transformers, mitigated in code by security.check_chat_template_names;
-        # see .trivyignore and osv-scanner.toml). Earlier history:
-        # .trivyignore WAS RETIRED 2026-09-23 at zero live entries, per its
-        # own protocol. All 13 of its IDs (urllib3, python-multipart, pip,
-        # Pillow, idna, GitPython) are fixed at the versions uv.lock pins, and
-        # Trivy 0.70.0 (this action's default) reported none of them with the
-        # file removed — at any severity, fixed or unfixed.
+        # .trivyignore WAS RETIRED AGAIN 2026-12-07 at zero live entries: its
+        # sole entry (CVE-2026-9856, transformers < 5.10) is fixed at the
+        # transformers 5.17.0 now pinned in uv.lock. Earlier history: retired
+        # 2026-09-23 after all 13 initial IDs moved past fixes, recreated
+        # 2026-10-01 for CVE-2026-9856 while unsloth capped transformers<=5.5.0.
         #
-        # The protocol's second half — re-tighten this step to
-        # `exit-code: '1'` — waits on a clean baseline, and the baseline is not
-        # clean yet: ONE finding, transformers CVE-2026-9856 (HIGH, fixed in
-        # 5.10.0), which uv cannot install because every current unsloth caps
-        # `transformers<=5.5.0`. Gating now would redden every PR on a fix
-        # nobody can install. If an advisory ever has to be suppressed,
-        # recreate .trivyignore with a one-line rationale + review-by date
-        # per entry and pass it back to BOTH steps as `trivyignores:`.
+        # Re-tightening this MEDIUM+ step to `exit-code: '1'` still waits on a
+        # clean upstream baseline: unsloth caps datasets<5.0.0, holding
+        # datasets 4.8.5 (CVE-2026-66007, MODERATE) and its transitive
+        # fsspec<=2026.2.0 (CVE-2026-104851, HIGH). If an advisory ever has to
+        # be suppressed again, recreate .trivyignore with a one-line rationale
+        # + review-by date per entry and pass `trivyignores:` to BOTH steps.
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
           scan-type: 'fs'
@@ -1118,7 +1113,6 @@ jobs:
           output: 'trivy-results.sarif'
           severity: 'MEDIUM,HIGH,CRITICAL'
           ignore-unfixed: true
-          trivyignores: '.trivyignore'
         continue-on-error: true
 
       - name: Upload SARIF to GitHub Security
@@ -1141,7 +1135,6 @@ jobs:
           format: 'table'
           severity: 'CRITICAL'
           ignore-unfixed: true
-          trivyignores: '.trivyignore'
           exit-code: '1'
 
   # secrets-scan-baseline-noop: a deliberately-empty placeholder so the

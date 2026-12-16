@@ -332,7 +332,7 @@ def _mint_job_id(clock: Callable[[], float]) -> str:
     stamp = time.strftime("%Y%m%d_%H%M%S", time.gmtime(clock()))
     import secrets
 
-    return f"run_{stamp}_{os.getpid()}_{secrets.token_hex(2)}"
+    return f"run_{stamp}_{os.getpid()}_{secrets.token_hex(4)}"
 
 
 def _build_train_argv(spec: JobSpec, run_dir: Path) -> list[str]:
@@ -945,7 +945,6 @@ class JobManager:
                     "to finish, or stop that process, before starting another."
                 )
 
-            job_id = _mint_job_id(self._clock)
             # Resolve the root right before creating the folder: a symlink or
             # Windows junction planted at <sandbox>/jobs must not redirect
             # the job's files outside the sandbox.
@@ -953,8 +952,17 @@ class JobManager:
             root = root.resolve()
             if spec.scratch_root or self._default_root:
                 _require_inside_sandbox(str(root), "Job folder")
-            run_dir = root / job_id
-            run_dir.mkdir(parents=True, exist_ok=False)
+            root.mkdir(parents=True, exist_ok=True)
+            for _ in range(16):
+                job_id = _mint_job_id(self._clock)
+                run_dir = root / job_id
+                try:
+                    run_dir.mkdir(exist_ok=False)
+                    break
+                except FileExistsError:
+                    continue
+            else:
+                raise FileExistsError(f"Could not allocate a unique job directory under {root}")
             try:
                 writer = JobEventWriter(run_dir)
                 writer.write({"kind": "phase", "phase": "queued", "note": note})

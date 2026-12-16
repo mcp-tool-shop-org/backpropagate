@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-11
+
+### Added
+- **Google Colab Compute Units `T4` `fp16` QLoRA & `2x T4` horizontal sharding (`backpropagate/colab.py`, #358):**
+  - Added `backprop colab plan`, `backprop colab run`, and `backprop colab merge` wired to `colab-runner >= 0.4.0` (`--spec`, `--out-dir`, `shards/shard_XX/collected/`).
+  - Defaults to `T4` (`16 GB`, `fp16` 4-bit QLoRA on `sm_75`, `pool_ceiling = 2`) for horizontal `2x T4` multi-seed QLoRA sweeps, guards Standard-only runtime shapes (`L4` / `G4`), supports `$0.00` `--dry` / `--local-cpu` verification, and documents all subcommands and flags in `site/src/content/docs/handbook/cli-reference.md`.
+
+### Fixed
+- **UI job ID collision hardening (#357):** Widened job ID entropy and added retry on `run_dir` collision.
+
+## [1.9.1] - 2026-12-08
+
+### Security
+
+- **OpenSSF Scorecard & Best Practices hardening:** Added the OpenSSF Best Practices Passing badge (`#17686`), remediated Scorecard findings (`filelock` bumped to `4.3.3` with floor raised to `>=4.3.0`, retired stale `.trivyignore` and resolved `osv-scanner.toml` entries), and updated `@cyclonedx/cyclonedx-npm` (`6.0.1` -> `7.0.0` in `.github/release-tools/`) along with pinned lockfile security updates (`certifi`, `uv`, `setuptools`, `site/package-lock.json`).
+- **Supply-chain & CI/CD hygiene:** Configured Dependabot for security-only updates, removed legacy `CODEOWNERS` to align with solo-maintainer branch protection, and updated `release.yml` + `publish.yml` to stage releases as drafts before sealing so SBOMs, Python distributions, and SLSA provenance attach cleanly under GitHub Immutable Releases.
+
 ## [1.9.0] - 2026-11-12
 
 ### Changed

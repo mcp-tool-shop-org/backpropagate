@@ -11,6 +11,7 @@
   <a href="https://pypi.org/project/backpropagate/"><img src="https://img.shields.io/pypi/v/backpropagate" alt="PyPI"></a>
   <a href="https://codecov.io/gh/mcp-tool-shop-org/backpropagate"><img src="https://img.shields.io/codecov/c/github/mcp-tool-shop-org/backpropagate/main" alt="Coverage"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/mcp-tool-shop-org/backpropagate"><img src="https://api.scorecard.dev/projects/github.com/mcp-tool-shop-org/backpropagate/badge" alt="OpenSSF Scorecard"></a>
+  <a href="https://www.bestpractices.dev/projects/17686"><img src="https://www.bestpractices.dev/projects/17686/badge" alt="OpenSSF Best Practices"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License"></a>
   <a href="https://mcp-tool-shop-org.github.io/backpropagate/"><img src="https://img.shields.io/badge/Landing_Page-live-blue" alt="Landing Page"></a>
 </p>
@@ -150,6 +151,11 @@ backprop train --data quickstart.jsonl --model Qwen/Qwen2.5-7B-Instruct --steps 
 backprop generate ./output "What is Python?"      # did it learn anything?
 backprop export ./output --format gguf --quantization q4_k_m --ollama --ollama-name my-first-finetune
 ollama run my-first-finetune
+
+# Or shard QLoRA sweeps across 2x T4 Google Colab Compute Units (colab-runner >= 0.4.0, fp16 on sm_75)
+backprop colab plan --model Qwen/Qwen2.5-7B-Instruct --data quickstart.jsonl --seeds 42,43 --out ./colab-run
+backprop colab run  --out ./colab-run --dry
+backprop colab merge --out ./colab-run
 ```
 
 `backprop train` writes the adapter to `./output` (change it with `--output`). In Python the same thing is:

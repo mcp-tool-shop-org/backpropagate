@@ -41,6 +41,7 @@ Usage:
 import atexit
 import collections
 import logging
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -178,6 +179,8 @@ __all__ = [
     "GPUStatus",
     "GPUSafetyConfig",
     "GPUCondition",
+    "GpuTempStopCallback",
+    "build_gpu_temp_stop_callback",
     "check_gpu_safe",
     "get_gpu_status",
     "wait_for_safe_gpu",
@@ -265,6 +268,140 @@ class GPUStatus:
 
     # Timestamp
     timestamp: float = field(default_factory=time.time)
+
+
+@dataclass
+class SystemGpuReadings:
+    """Device-wide GPU readings (ALL processes on the card, not just ours).
+
+    Pairs with :class:`GPUStatus`, whose ``vram_*`` fields are per-process
+    (``torch.cuda.memory_reserved``). The web UI's side rail and the ui-v2
+    job events want the OPERATOR's view: how full the card actually is and
+    how hot it is, regardless of which process owns the memory.
+
+    ``memory_*_gib`` are GiB (divided by 1024^3) so they line up with the
+    ``torch.cuda.get_device_properties().total_memory`` figure the UI shows
+    as the card's capacity.
+    """
+
+    device_name: str = ""
+    temperature_c: float | None = None
+    memory_used_gib: float = 0.0
+    memory_total_gib: float = 0.0
+    source: str = ""  # "pynvml" or "nvidia-smi" (diagnostics only)
+
+
+def _nvidia_smi_exe() -> str | None:
+    """Locate nvidia-smi without trusting PATH alone (Windows Store app
+    restrictions can hide PATH entries). Prefers PATH, then the standard
+    System32 + NVSMI install locations."""
+    import shutil
+
+    found = shutil.which("nvidia-smi")
+    if found:
+        return found
+    candidates = (
+        # Windows env-var casing is conventionally uppercase (SIM112);
+        # lookup itself is case-insensitive on Windows.
+        os.path.join(
+            os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "nvidia-smi.exe"
+        ),
+        os.path.join(
+            os.environ.get("PROGRAMFILES", r"C:\Program Files"),
+            "NVIDIA Corporation",
+            "NVSMI",
+            "nvidia-smi.exe",
+        ),
+        "/usr/bin/nvidia-smi",
+    )
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+_system_readings_cache: dict[int, tuple[float, SystemGpuReadings | None]] = {}
+_SYSTEM_READINGS_MIN_INTERVAL_S = 0.8
+
+
+def get_system_gpu_readings(device_index: int = 0) -> SystemGpuReadings | None:
+    """Device-wide GPU readings; None when no NVML/nvidia-smi path works.
+
+    Source order: pynvml (when the optional dep is installed) -> the
+    nvidia-smi CLI that ships with every NVIDIA driver. ``pynvml`` is NOT a
+    backpropagate dependency — that is why temperature/power silently read
+    as null everywhere before this helper existed; the nvidia-smi fallback
+    is what makes these readings actually work on a stock install.
+
+    The argv is a fixed constant list (no shell, no operator input), and
+    results are cached for ~0.8 s per device so a 1 Hz UI poll spawns at
+    most one subprocess per second.
+    """
+    cached = _system_readings_cache.get(device_index)
+    if cached and (time.time() - cached[0]) < _SYSTEM_READINGS_MIN_INTERVAL_S:
+        return cached[1]
+
+    readings: SystemGpuReadings | None = None
+
+    if _ensure_nvml_initialized():
+        try:
+            import pynvml
+
+            handle = pynvml.nvmlDeviceGetHandleByIndex(device_index)
+            mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
+            gib = 1024.0**3
+            readings = SystemGpuReadings(
+                device_name=pynvml.nvmlDeviceGetName(handle) or "",
+                temperature_c=float(
+                    pynvml.nvmlDeviceGetTemperature(
+                        handle, pynvml.NVML_TEMPERATURE_GPU
+                    )
+                ),
+                memory_used_gib=round(int(mem.used) / gib, 2),
+                memory_total_gib=round(int(mem.total) / gib, 2),
+                source="pynvml",
+            )
+        except Exception as exc:  # noqa: BLE001 — fall through to nvidia-smi
+            logger.debug(f"pynvml system readings failed ({exc!r}); trying nvidia-smi")
+
+    if readings is None:
+        exe = _nvidia_smi_exe()
+        if exe:
+            import subprocess
+
+            try:
+                # nosec B603 — fixed argv list, no shell, no operator input.
+                out = subprocess.run(
+                    [
+                        exe,
+                        "--query-gpu=name,temperature.gpu,memory.used,memory.total",
+                        "--format=csv,noheader,nounits",
+                        "-i",
+                        str(int(device_index)),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=True,
+                )
+                row = out.stdout.strip().splitlines()[0]
+                name, temp_s, used_s, total_s = [c.strip() for c in row.split(",")][:4]
+                # Values are MiB; temperatures are whole degrees C. "N/A"
+                # appears on driver stacks that hide a sensor — stay honest.
+                readings = SystemGpuReadings(
+                    device_name=name,
+                    temperature_c=(
+                        float(temp_s) if temp_s not in ("", "N/A") else None
+                    ),
+                    memory_used_gib=round(float(used_s) / 1024.0, 2),
+                    memory_total_gib=round(float(total_s) / 1024.0, 2),
+                    source="nvidia-smi",
+                )
+            except Exception as exc:  # noqa: BLE001 — telemetry must never raise
+                logger.debug(f"nvidia-smi system readings failed: {exc!r}")
+
+    _system_readings_cache[device_index] = (time.time(), readings)
+    return readings
 
 
 # =============================================================================
@@ -849,3 +986,160 @@ def install_pynvml_hint() -> str:
         "  pip install pynvml\n"
         "Or on Windows: pip install nvidia-ml-py"
     )
+
+
+# =============================================================================
+# COOPERATIVE TEMPERATURE STOP (--gpu-max-temp)
+# =============================================================================
+#
+# A HF ``TrainerCallback`` that ends a run cleanly when the card stays too hot.
+# It uses the same cooperative path a user Stop does (``should_save`` +
+# ``should_training_stop`` at a step boundary) and never kills anything.
+#
+# ``transformers`` is imported lazily — this module is imported eagerly by the
+# package ``__init__`` and must stay cheap — so the class itself is built on
+# first access (module ``__getattr__`` below) or via
+# :func:`build_gpu_temp_stop_callback`.
+
+_temp_stop_cls: type | None = None
+
+
+def _read_device_temperature_c() -> float | None:
+    """Device temperature in C via :func:`get_system_gpu_readings`, or None."""
+    try:
+        readings = get_system_gpu_readings()
+    except Exception as exc:  # noqa: BLE001 — telemetry must never kill training
+        logger.debug(f"temperature read failed: {exc!r}")
+        return None
+    if readings is None:
+        return None
+    return readings.temperature_c
+
+
+def _temp_stop_callback_class() -> type:
+    """Build (once) and return the ``GpuTempStopCallback`` class."""
+    global _temp_stop_cls
+    if _temp_stop_cls is not None:
+        return _temp_stop_cls
+
+    from transformers import TrainerCallback as _HFTrainerCallback
+
+    class GpuTempStopCallback(_HFTrainerCallback):  # type: ignore[misc, valid-type]
+        """Stop (and save) a run when the GPU stays at or above a temperature.
+
+        The temperature is sampled at step boundaries, at most once every
+        ``poll_s`` seconds. When ``consecutive`` samples IN A ROW are
+        ``>= max_temp_c`` the callback sets ``control.should_save`` and
+        ``control.should_training_stop`` (the cooperative path a user Stop
+        takes), logs one structured WARNING and calls ``on_trip(reason)``
+        exactly once. A cooler sample resets the streak, so a single spike
+        never trips it. A missing reading (no GPU, no pynvml / nvidia-smi) is
+        skipped (it counts as neither hot nor cool), so a host without
+        telemetry never trips.
+
+        Args:
+            max_temp_c: Limit in degrees C.
+            on_trip: Called once with a human reason, e.g.
+                ``"GPU at 87 °C, above the 85 °C limit"``.
+            poll_s: Minimum seconds between samples.
+            consecutive: Hot samples in a row required to trip.
+            read_temp_c: Override the temperature source (tests); returns C or
+                None. Defaults to :func:`get_system_gpu_readings`.
+            clock: Override ``time.monotonic`` (tests).
+        """
+
+        def __init__(
+            self,
+            max_temp_c: float,
+            on_trip: Callable[[str], None] | None = None,
+            poll_s: float = 5.0,
+            consecutive: int = 3,
+            *,
+            read_temp_c: Callable[[], float | None] | None = None,
+            clock: Callable[[], float] | None = None,
+        ) -> None:
+            super().__init__()
+            self.max_temp_c = float(max_temp_c)
+            self.on_trip = on_trip
+            self.poll_s = float(poll_s)
+            self.consecutive = max(1, int(consecutive))
+            self._read_temp_c = read_temp_c or _read_device_temperature_c
+            self._clock = clock or time.monotonic
+            self._last_poll: float | None = None
+            self._hot_streak = 0
+            self.tripped = False
+            self.trip_reason: str | None = None
+
+        def on_train_begin(self, args: object, state: object, control: object, **kwargs: object) -> None:  # noqa: ARG002
+            # Multi-run reuses one instance for every run: start each run with
+            # a clean streak (a trip ends the whole session, so ``tripped`` is
+            # deliberately NOT reset).
+            self._hot_streak = 0
+            self._last_poll = None
+
+        def on_step_end(self, args: object, state: object, control: object, **kwargs: object) -> object:  # noqa: ARG002
+            if self.tripped:
+                # Keep asking for the stop in case another callback cleared it.
+                control.should_save = True  # type: ignore[attr-defined]
+                control.should_training_stop = True  # type: ignore[attr-defined]
+                return control
+            now = self._clock()
+            if self._last_poll is not None and (now - self._last_poll) < self.poll_s:
+                return control
+            self._last_poll = now
+            temp = self._read_temp_c()
+            if temp is None:
+                return control
+            if temp < self.max_temp_c:
+                self._hot_streak = 0
+                return control
+            self._hot_streak += 1
+            if self._hot_streak < self.consecutive:
+                return control
+            self.tripped = True
+            reason = (
+                f"GPU at {temp:g} °C, above the {self.max_temp_c:g} °C limit"
+            )
+            self.trip_reason = reason
+            control.should_save = True  # type: ignore[attr-defined]
+            control.should_training_stop = True  # type: ignore[attr-defined]
+            logger.warning(
+                "gpu_temp_stop: %s (%d consecutive readings); saving a "
+                "checkpoint and stopping at step %s.",
+                reason,
+                self._hot_streak,
+                getattr(state, "global_step", "?"),
+                extra={
+                    "event": "gpu_temp_stop",
+                    "temp_c": temp,
+                    "max_temp_c": self.max_temp_c,
+                },
+            )
+            if self.on_trip is not None:
+                try:
+                    self.on_trip(reason)
+                except Exception as exc:  # noqa: BLE001 — the HF stop above still applies
+                    logger.warning("gpu_temp_stop on_trip hook failed: %r", exc)
+            return control
+
+    _temp_stop_cls = GpuTempStopCallback
+    return GpuTempStopCallback
+
+
+def build_gpu_temp_stop_callback(
+    max_temp_c: float,
+    on_trip: Callable[[str], None] | None = None,
+    poll_s: float = 5.0,
+    consecutive: int = 3,
+    **kwargs: object,
+) -> object:
+    """Construct a ``GpuTempStopCallback`` (see its docstring for the args)."""
+    return _temp_stop_callback_class()(max_temp_c, on_trip, poll_s, consecutive, **kwargs)
+
+
+def __getattr__(name: str) -> object:
+    # PEP 562: ``from backpropagate.gpu_safety import GpuTempStopCallback``
+    # builds the class on first use without importing transformers eagerly.
+    if name == "GpuTempStopCallback":
+        return _temp_stop_callback_class()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -49,16 +49,20 @@ jobs:
         id: resolve
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Through env, never interpolated into the script: head_branch is a
+          # ref name, and a ref name may carry shell syntax.
+          INPUT_TAG: ${{ inputs.tag || '' }}
+          WORKFLOW_RUN_REF: ${{ github.event.workflow_run.head_branch }}
         shell: bash
         run: |
           set -euo pipefail
-          if [ -n "${{ inputs.tag || '' }}" ]; then
-            TAG="${{ inputs.tag }}"
+          if [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
           else
             # workflow_run triggers when Publish completes — read the
             # head_branch (which for a release-published run is the tag
             # ref). Fall back to the latest GH release if that fails.
-            TAG="${{ github.event.workflow_run.head_branch }}"
+            TAG="${WORKFLOW_RUN_REF}"
             if [ -z "${TAG}" ] || [ "${TAG}" = "main" ]; then
               TAG=$(gh release view --repo "${GITHUB_REPOSITORY}" --json tagName --jq '.tagName')
             fi
@@ -83,7 +87,7 @@ jobs:
         # answer to "do we run macOS" rather than two. Re-adding the literal to
         # this list is the whole revert if macOS install coverage is wanted back.
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
@@ -208,7 +212,7 @@ jobs:
           The publish itself succeeded — \`${TAG}\` is live on PyPI + GHCR right now.
           This issue is the post-publish observability surface: the workflow ran
           \`pip install backpropagate==${TAG#v}\` + \`backprop --version\` across the
-          {ubuntu, windows} × {3.10, 3.11, 3.12, 3.13} matrix plus a
+          {ubuntu, windows} × {3.11, 3.12, 3.13} matrix plus a
           \`docker run\` smoke against GHCR, and at least one cell failed. Operators
           may already be hitting the same install failure.
 

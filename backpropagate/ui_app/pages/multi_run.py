@@ -1,411 +1,205 @@
-"""Multi-Run page — ``/multi-run`` — SLAO sweep surface.
+"""Multi-Run page — ``/multi-run`` — SLAO sweep surface (ui-v2 P2/P3).
 
-Mirrors the Train page's Model + Training shape Groups, then adds:
+Starts a real ``backprop multi-run`` job through the JobManager. Every field
+on the form reaches a CLI flag: the shared training cards (model preset,
+dataset, method, QLoRA/LoRA mode, learning rate, batch, LoRA shape, the
+advanced knobs) plus runs, steps per run, samples per run and the merge
+choice (SLAO / simple average / TIES). A multi-run merges LoRA adapters, so
+there is no full fine-tune mode here.
 
-- Group "Sweep shape" — num_runs · samples_per_run · merge_mode
-- Group "Runs" — per-run table (status / step / loss / inline trajectory)
-- Group "Cross-run analysis" — aggregate stats (placeholder for now)
+While the job runs the page shows the shared progress card ("run 2 of 3",
+one bar for the whole session), the loss chart, and Stop and save; the rail
+follows the same job (``TrainState`` follows every UI job).
 """
 
 from __future__ import annotations
 
 import reflex as rx
 
-from backpropagate.ui_state import MultiRunState
+from backpropagate.ui_state import MultiRunState, TrainState
 
-from ..chrome import BpFooter, BpHeader, BpLeftNav, BpSideRail
+from ..components.field import FIELD_STYLE as _FIELD_STYLE
+from ..components.field import bp_field as _field
 from ..components.group import Group
+from ..components.job_panel import (
+    job_error_callout,
+    job_loss_chart_card,
+    job_next_steps_panel,
+    job_progress_card,
+    job_reattach_banner,
+    job_refusal_callout,
+)
+from ..components.page import bp_page
+from ..components.train_form import (
+    advanced_card,
+    dataset_card,
+    lora_card,
+    method_card,
+    mode_card,
+    start_from_card,
+    training_shape_card,
+)
 
 
-def _label(text: str) -> rx.Component:
-    return rx.text(
-        text,
-        size="1",
-        style={
-            "color": "var(--bp-text-2)",
-            "font_size": "11px",
-            "margin_bottom": "4px",
-        },
-    )
-
-
-def _err_text(error_var) -> rx.Component:
-    """Inline error label — peach text, 11px, only renders when non-empty."""
-    return rx.cond(
-        error_var != "",
-        rx.text(
-            error_var,
-            size="1",
-            style={"color": "var(--bp-peach)", "font_size": "11px"},
-        ),
-        rx.fragment(),
-    )
-
-
-def _model_group() -> rx.Component:
-    return Group(
-        rx.grid(
-            rx.flex(
-                _label("HuggingFace model id"),
-                rx.input(
-                    placeholder="meta-llama/Llama-3.1-8B",
-                    default_value=MultiRunState.model,
-                    on_change=MultiRunState.set_model,
-                    size="2",
-                    aria_label="HuggingFace model id",
-                ),
-                rx.cond(
-                    MultiRunState.model_error != "",
-                    rx.text(
-                        MultiRunState.model_error,
-                        size="1",
-                        style={"color": "var(--bp-peach)", "font_size": "11px"},
-                    ),
-                    rx.fragment(),
-                ),
-                direction="column",
-                width="100%",
-            ),
-            rx.flex(
-                _label("Quantization"),
-                rx.select.root(
-                    rx.select.trigger(
-                        placeholder="4-bit",
-                        style={"width": "100%"},
-                        aria_label="Quantization level — 4-bit, 8-bit, or 16-bit",
-                    ),
-                    rx.select.content(
-                        rx.select.item("4-bit", value="4-bit"),
-                        rx.select.item("8-bit", value="8-bit"),
-                        rx.select.item("16-bit", value="16-bit"),
-                    ),
-                    value=MultiRunState.quantization,
-                    on_change=MultiRunState.set_quantization,
-                ),
-                direction="column",
-                width="100%",
-            ),
-            columns="2fr 1fr",
-            gap="3",
-            width="100%",
-        ),
-        title="Model",
+def _number_input(value, on_change, placeholder: str, aria_label: str) -> rx.Component:
+    return rx.input(
+        placeholder=placeholder,
+        value=value.to_string(),
+        on_change=on_change,
+        type="number",
+        size="2",
+        class_name="bp-num",
+        disabled=TrainState.form_disabled,
+        style={**_FIELD_STYLE, "width": "100%"},
+        aria_label=aria_label,
     )
 
 
 def _sweep_shape_group() -> rx.Component:
     return Group(
         rx.grid(
-            rx.flex(
-                _label("Num runs"),
-                rx.input(
-                    placeholder="3",
-                    value=MultiRunState.num_runs.to_string(),
-                    on_change=MultiRunState.set_num_runs,
-                    type="number",
-                    size="2",
-                    class_name="bp-num",
-                    aria_label="Number of independent training runs to launch",
+            _field(
+                "Runs",
+                _number_input(
+                    MultiRunState.num_runs,
+                    MultiRunState.set_num_runs,
+                    "3",
+                    "Number of runs in the sweep",
                 ),
-                _err_text(MultiRunState.num_runs_error),
-                direction="column",
-                width="100%",
+                MultiRunState.num_runs_error,
+                info="runs",
             ),
-            rx.flex(
-                _label("Samples per run"),
-                rx.input(
-                    placeholder="500",
-                    value=MultiRunState.samples_per_run.to_string(),
-                    on_change=MultiRunState.set_samples_per_run,
-                    type="number",
-                    size="2",
-                    class_name="bp-num",
-                    aria_label="Number of training samples per run",
+            _field(
+                "Steps per run",
+                _number_input(
+                    MultiRunState.steps,
+                    MultiRunState.set_steps,
+                    "100",
+                    "Training steps in each run",
                 ),
-                _err_text(MultiRunState.samples_per_run_error),
-                direction="column",
-                width="100%",
+                MultiRunState.steps_error,
+                info="steps",
             ),
-            rx.flex(
-                _label("Merge mode"),
-                rx.select.root(
-                    rx.select.trigger(
-                        placeholder="slao",
-                        style={"width": "100%"},
-                        aria_label="LoRA merge mode — SLAO, Weighted, or TIES",
-                    ),
-                    rx.select.content(
-                        rx.select.item("SLAO (default)", value="slao"),
-                        rx.select.item("Weighted", value="weighted"),
-                        rx.select.item("TIES", value="ties"),
-                    ),
-                    value=MultiRunState.merge_mode,
-                    on_change=MultiRunState.set_merge_mode,
+            _field(
+                "Samples per run",
+                _number_input(
+                    MultiRunState.samples_per_run,
+                    MultiRunState.set_samples_per_run,
+                    "500",
+                    "Training samples in each run",
                 ),
-                direction="column",
-                width="100%",
+                MultiRunState.samples_per_run_error,
+                info="samples_per_run",
             ),
             columns="repeat(3, 1fr)",
-            gap="3",
+            gap="var(--space-5)",
             width="100%",
         ),
-        title="Sweep shape",
-    )
-
-
-def _runs_table() -> rx.Component:
-    """The per-run summary table.
-
-    Empty in Phase 2. MultiRunState's ``runs`` list will populate this when
-    the backend hookup lands (Phase 3 of the migration plan).
-    """
-    headers = ["Run", "Status", "Step", "Loss", "Trajectory"]
-    return Group(
-        rx.box(
-            rx.table.root(
-                rx.table.header(
-                    rx.table.row(
-                        *(
-                            rx.table.column_header_cell(
-                                rx.text(
-                                    h,
-                                    size="1",
-                                    style={
-                                        "color": "var(--bp-text-2)",
-                                        "text_transform": "uppercase",
-                                        "letter_spacing": "0.06em",
-                                        "font_size": "10px",
-                                    },
-                                ),
-                            )
-                            for h in headers
-                        ),
-                    ),
+        _field(
+            "Merge mode",
+            rx.select.root(
+                rx.select.trigger(
+                    placeholder="SLAO",
+                    style={**_FIELD_STYLE, "width": "100%"},
+                    aria_label="Merge mode: SLAO, simple average, or TIES",
                 ),
-                rx.table.body(
-                    rx.cond(
-                        MultiRunState.runs.length() == 0,  # type: ignore[attr-defined]
-                        # FRONTEND-9 (Wave 6b): mirror the runs.py empty-state
-                        # pattern — name a concrete next action rather than
-                        # just "no runs yet." Norman 1988 affordance framing.
-                        rx.table.row(
-                            rx.table.cell(
-                                rx.flex(
-                                    rx.text(
-                                        "No runs in this sweep yet.",
-                                        size="2",
-                                        style={"color": "var(--bp-text-2)"},
-                                    ),
-                                    rx.text(
-                                        "Set Num runs + Samples per run + Merge mode "
-                                        "above, then click Start multi-run. From the "
-                                        "shell: `backprop multi-run <model> <dataset> "
-                                        "--num-runs N --samples-per-run M`.",
-                                        size="1",
-                                        style={"color": "var(--bp-muted)"},
-                                    ),
-                                    direction="column",
-                                    gap="2",
-                                    align="center",
-                                ),
-                                col_span=len(headers),
-                                style={"text_align": "center", "padding": "16px"},
-                            ),
-                        ),
-                        rx.foreach(
-                            MultiRunState.runs,
-                            lambda run, idx: rx.table.row(
-                                rx.table.cell(
-                                    rx.text(
-                                        idx + 1,
-                                        size="1",
-                                        class_name="bp-num",
-                                    ),
-                                ),
-                                rx.table.cell(
-                                    rx.text(
-                                        run["status"],
-                                        size="1",
-                                        style={"font_family": "var(--bp-mono)"},
-                                    ),
-                                ),
-                                rx.table.cell(
-                                    rx.text(
-                                        run["step"],
-                                        size="1",
-                                        class_name="bp-num",
-                                    ),
-                                ),
-                                rx.table.cell(
-                                    rx.text(
-                                        run["loss"],
-                                        size="1",
-                                        class_name="bp-num",
-                                        style={"color": "var(--bp-teal)"},
-                                    ),
-                                ),
-                                rx.table.cell(
-                                    # FRONTEND-F-005 (v1.4 Wave 6b features):
-                                    # bind the inline-trajectory cell to
-                                    # the per-run ``trajectory`` field so
-                                    # the cell renders the backend-emitted
-                                    # ASCII sparkline / loss-curve preview
-                                    # the moment the MultiRunState
-                                    # populator lands. **Producer contract**
-                                    # (load-bearing, see WAVE_6A_TODO
-                                    # FRONTEND-F-005 follow-up): every dict
-                                    # in ``MultiRunState.runs`` MUST carry
-                                    # a ``trajectory`` key — empty string
-                                    # when there's no data yet, or a short
-                                    # ASCII sparkline like ``"▁▂▃▅▆▇"``
-                                    # once the inner Trainer's loss log
-                                    # is plumbed through. Pre-fix the cell
-                                    # was a hardcoded ``"—"`` literal
-                                    # with no path to the live value;
-                                    # this binding closes that drift.
-                                    rx.text(
-                                        run["trajectory"],
-                                        size="1",
-                                        style={
-                                            "color": "var(--bp-muted)",
-                                            "font_family": "var(--bp-mono)",
-                                            "letter_spacing": "0.02em",
-                                        },
-                                    ),
-                                ),
-                            ),
-                        ),
-                    ),
+                rx.select.content(
+                    rx.select.item("SLAO (default)", value="slao"),
+                    rx.select.item("Simple average", value="simple"),
+                    rx.select.item("TIES", value="ties"),
                 ),
-                size="1",
-                variant="surface",
-                style={"width": "100%"},
+                value=MultiRunState.merge_mode,
+                on_change=MultiRunState.set_merge_mode,
+                disabled=TrainState.form_disabled,
             ),
+            info="merge_mode",
         ),
-        title="Runs",
-    )
-
-
-def _cli_notice() -> rx.Component:
-    """Inline "use the CLI" notice — CLIUI-B-001 (Stage C UI honesty floor).
-
-    Surfaces ``MultiRunState.cli_notice`` (set on the "coming soon" Start
-    click) as a neutral, NON-error callout pointing at `backprop multi-run`.
-    Renders nothing until the notice is set.
-    """
-    return rx.cond(
-        MultiRunState.cli_notice != "",
-        rx.box(
-            rx.flex(
-                rx.text(
-                    MultiRunState.cli_notice,
-                    size="1",
-                    style={
-                        "color": "var(--bp-text-2)",
-                        "font_size": "12px",
-                        "flex_grow": "1",
-                    },
-                ),
-                direction="row",
-                align="center",
-                gap="2",
-                padding="3",
-                style={
-                    "background": "var(--bp-surface-2)",
-                    "border": "1px solid var(--bp-border)",
-                    "border_radius": "var(--bp-r-2)",
-                },
-            ),
-            role="status",
-            aria_live="polite",
-            aria_atomic="true",
-            margin_top="2",
-        ),
-        rx.fragment(),
-    )
-
-
-def _cross_run_group() -> rx.Component:
-    return Group(
         rx.text(
-            "Cross-run loss + per-adapter contribution will surface here once "
-            "the sweep completes.",
+            "Each run trains on a fresh slice of the dataset, and the runs' "
+            "adapters are merged as the sweep goes.",
             size="1",
-            style={"color": "var(--bp-muted)"},
+            style={"color": "var(--bp-muted)", "font_size": "13px"},
         ),
-        title="Cross-run analysis",
+        title="Rounds",
     )
+
+
+def _start_stop_button() -> rx.Component:
+    """Start, or Stop and save while this page's multi-run is going."""
+    return rx.cond(
+        (TrainState.run_state == "active") & (TrainState.job_kind == "multi_run"),
+        rx.button(
+            "Stop and save checkpoint",
+            variant="soft",
+            color_scheme="red",
+            size="3",
+            on_click=TrainState.stop_training,
+            disabled=TrainState.stop_requested,
+            style={"border_radius": "var(--bp-r-pill)", "min_width": "220px"},
+            aria_label="Stop and save checkpoint",
+        ),
+        rx.button(
+            "Start multi-run",
+            variant="solid",
+            color_scheme="teal",
+            size="3",
+            on_click=MultiRunState.start_multi_run,
+            disabled=TrainState.form_disabled,
+            style={"border_radius": "var(--bp-r-pill)", "min_width": "220px"},
+            aria_label="Start multi-run",
+        ),
+    )
+
+
+def _column(*children: rx.Component) -> rx.Component:
+    return rx.flex(*children, direction="column", gap="var(--space-6)", width="100%")
 
 
 def multi_run_page() -> rx.Component:
     """The Multi-Run surface."""
-    return rx.flex(
-        BpHeader(),
-        rx.flex(
-            BpLeftNav(active="multi-run"),
-            rx.scroll_area(
-                rx.flex(
-                    rx.heading(
-                        "Multi-run",
-                        size="6",
-                        style={"color": "var(--bp-text)", "font_weight": "500"},
-                    ),
-                    rx.text(
-                        "SLAO sweep — train multiple runs and merge the LoRA "
-                        "adapters to defeat catastrophic forgetting.",
-                        size="2",
-                        style={"color": "var(--bp-muted)"},
-                    ),
-                    _model_group(),
-                    _sweep_shape_group(),
-                    _runs_table(),
-                    _cross_run_group(),
-                    # CLIUI-B-001 (Stage C UI honesty floor): UI-driven sweeps
-                    # are not wired yet. The Start button is marked "coming
-                    # soon" and clicking it surfaces an inline notice pointing
-                    # at `backprop multi-run` rather than faking a spinner.
-                    rx.flex(
-                        rx.button(
-                            rx.text("Start multi-run"),
-                            rx.badge(
-                                "coming soon",
-                                color_scheme="gray",
-                                variant="soft",
-                                size="1",
-                            ),
-                            variant="solid",
-                            color_scheme="teal",
-                            size="3",
-                            on_click=MultiRunState.start_multi_run,
-                            aria_label=(
-                                "Start multi-run — web-UI sweeps ship in a "
-                                "future release; use the backprop multi-run "
-                                "shell command for now"
-                            ),
-                        ),
-                        gap="3",
-                        margin_top="2",
-                        align="center",
-                    ),
-                    _cli_notice(),
-                    direction="column",
-                    gap="4",
-                    padding="6",
-                    max_width="780px",
-                ),
-                flex_grow="1",
-                style={"height": "100%"},
-                type="auto",
-                scrollbars="vertical",
+    return bp_page(
+        job_reattach_banner(),
+        job_refusal_callout(),
+        job_error_callout(),
+        job_progress_card(),
+        rx.grid(
+            _column(
+                start_from_card(MultiRunState),
+                dataset_card(MultiRunState),
+                method_card(MultiRunState),
             ),
-            BpSideRail(),
-            flex_grow="1",
+            _column(
+                _sweep_shape_group(),
+                mode_card(MultiRunState, allow_full=False),
+                training_shape_card(MultiRunState, with_steps=False),
+                lora_card(MultiRunState, recommend=True),
+            ),
+            columns=rx.breakpoints(initial="1", lg="2"),
+            gap="var(--space-6)",
             width="100%",
-            style={"overflow": "hidden", "min_height": "0"},
+            align="start",
         ),
-        BpFooter(),
-        direction="column",
-        height="100vh",
-        width="100%",
-        style={"background": "var(--bp-bg)"},
+        advanced_card(MultiRunState),
+        job_loss_chart_card(),
+        job_next_steps_panel(),
+        rx.flex(
+            _start_stop_button(),
+            gap="var(--space-3)",
+            align="center",
+            justify="end",
+            class_name="bp-action-bar",
+            width="100%",
+        ),
+        active="multi-run",
+        title="Multi-run",
+        description=(
+            "Train in several short rounds and merge the result after each one, "
+            "so the model keeps what it learned earlier while it learns more."
+        ),
+        info="page_multi_run",
+        on_mount=[
+            TrainState.refresh_gpu,
+            TrainState.attach_active_job,
+            MultiRunState.refresh_shape,
+        ],
     )

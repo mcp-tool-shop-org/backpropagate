@@ -7,8 +7,8 @@ sidebar:
 
 ## Prerequisites
 
-- Python 3.10+
-- CUDA GPU (8GB+ VRAM)
+- Python 3.11+
+- An NVIDIA GPU with CUDA. 8 GB trains the 1B to 3B presets, 16 GB a 7B, 32 GB up to 32B with QLoRA.
 - PyTorch 2.0+
 
 ## Installation
@@ -102,6 +102,16 @@ If you installed via `pipx`, `argcomplete` came along with the package; you only
 backprop ui --port 7862
 ```
 
+The UI opens in dark mode. The [Web UI tour](/backpropagate/handbook/web-ui/) walks through it with screenshots. From it you can:
+
+- **Train** (Single run): pick a model preset or any model, a dataset, the method (SFT, ORPO, SimPO, KTO) and the mode (QLoRA, LoRA, or full fine-tuning). The estimate next to **Start training** says whether it fits your card, and **Measure on this GPU** replaces the estimate with a measurement of that model on your own card (a minute or two). Then watch steps, loss (raw and smoothed), time left and the GPU. **Stop and save checkpoint** finishes the current step and saves. Every setting is a `backprop train` flag, and the form opens on the same defaults.
+- **Multi-run**: a SLAO sweep of several short runs merged as it goes, with one progress bar for the whole sweep. Stop ends the sweep after the current run and keeps what was merged.
+- **Export** a run's adapter as LoRA, merged weights or GGUF (and register it with Ollama). A run's page has **Export the model**, which opens Export with that run filled in. GGUF needs llama.cpp's converter, as on the CLI.
+- **Dataset**: upload a `.jsonl` or `.json` file to see its layout, its first examples and how long they are. The clean-up settings (remove repeats and empty examples, length limits, order from short to long) show what they would keep as you change them; **Save a cleaned copy** writes that to a new file and leaves your upload alone. **Use in Single run** or **Use in Multi-run** fills in the training form for you.
+- **Runs** lists past runs with their real outcome (completed, stopped, failed); **Models** lists your Hugging Face cache (it follows `HF_HOME`).
+
+Each job runs in its own process, never inside the UI server, and only one runs at a time. Closing the UI stops it. Reloading the page reattaches to a running job, and if a job fails, the page shows its error code and the last lines of its log.
+
 For remote access, use SSH port-forwarding rather than `--share`:
 
 ```bash
@@ -109,7 +119,7 @@ ssh -L 7860:localhost:7860 you@gpu-host
 # Then on your laptop: http://localhost:7860
 ```
 
-`backprop ui --auth user:pass` runs through the v1.2.0 FastAPI auth middleware and gates every HTTP route + the `/_event` WebSocket upgrade on the supplied credentials. `backprop ui --share` and `backprop ui --host 0.0.0.0` without `--auth` exit `1` with `[RUNTIME_UI_AUTH_NOT_ENFORCED]` — a public URL or non-loopback bind without credentials is the v1.1.x foot-gun closed by [GHSA-f65r-h4g3-3h9h](https://github.com/mcp-tool-shop-org/backpropagate/security/advisories/GHSA-f65r-h4g3-3h9h). See [the troubleshooting page](/backpropagate/handbook/troubleshooting/#what-does-runtime_ui_auth_not_enforced-mean) for the full contract and the security advisory.
+`backprop ui --auth user:pass` runs through the v1.2.0 FastAPI auth middleware and gates every HTTP route + the `/_event` WebSocket upgrade on the supplied credentials. `backprop ui --share` and `backprop ui --host 0.0.0.0` without `--auth` exit `2` with `[RUNTIME_UI_AUTH_NOT_ENFORCED]` — a public URL or non-loopback bind without credentials is the v1.1.x foot-gun closed by [GHSA-f65r-h4g3-3h9h](https://github.com/mcp-tool-shop-org/backpropagate/security/advisories/GHSA-f65r-h4g3-3h9h). See [the troubleshooting page](/backpropagate/handbook/troubleshooting/#what-does-runtime_ui_auth_not_enforced-mean) for the full contract and the security advisory.
 
 ## What success looks like
 

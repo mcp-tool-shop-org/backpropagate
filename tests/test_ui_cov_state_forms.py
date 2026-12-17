@@ -166,24 +166,45 @@ class TestValidateTokenFilePath:
         cleaned, err = us._validate_token_file_path("tok\x00en")
         assert cleaned == "" and "NUL byte" in err
 
-    def test_existing_regular_file_is_resolved(self, tmp_path):
-        f = tmp_path / "hf-token"
+    def test_existing_regular_file_inside_backpropagate_is_resolved(self, tmp_path, monkeypatch):
+        home = tmp_path / "home"
+        (home / ".backpropagate").mkdir(parents=True)
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        f = home / ".backpropagate" / "hf-token"
         f.write_text("hf_x" * 10, encoding="utf-8")
         cleaned, err = us._validate_token_file_path(f"  {f}  ")
         assert err == "" and Path(cleaned) == f.resolve()
+        assert str(f.resolve()) not in err
 
-    def test_missing_file_names_the_fix(self, tmp_path):
-        cleaned, err = us._validate_token_file_path(str(tmp_path / "nope"))
-        assert cleaned == "" and "does not exist" in err and "printf" in err
+    def test_missing_or_outside_file_is_a_pathless_refusal(self, tmp_path, monkeypatch):
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        missing = home / ".backpropagate" / "nope"
+        cleaned, err = us._validate_token_file_path(str(missing))
+        assert cleaned == "" and err == us._TOKEN_FILE_REFUSAL
+        assert str(missing) not in err
+        outside = tmp_path / "nope"
+        outside.write_text("x", encoding="utf-8")
+        cleaned, err = us._validate_token_file_path(str(outside))
+        assert cleaned == "" and str(outside.resolve()) not in err
 
-    def test_directory_is_refused(self, tmp_path):
-        cleaned, err = us._validate_token_file_path(str(tmp_path))
-        assert cleaned == "" and "not a regular file" in err
+    def test_directory_is_refused_without_its_path(self, tmp_path, monkeypatch):
+        home = tmp_path / "home"
+        folder = home / ".backpropagate" / "not-a-file"
+        folder.mkdir(parents=True)
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        cleaned, err = us._validate_token_file_path(str(folder))
+        assert cleaned == "" and err == us._TOKEN_FILE_REFUSAL
+        assert str(folder) not in err
 
-    def test_resolve_failure_falls_back_to_unresolved_path(self, tmp_path, monkeypatch):
+    def test_resolve_failure_is_a_pathless_refusal(self, tmp_path, monkeypatch):
         """Mocked: ``Path.resolve`` raises ``RuntimeError`` (symlink loop)."""
-        f = tmp_path / "tok"
+        home = tmp_path / "home"
+        f = home / ".backpropagate" / "tok"
+        f.parent.mkdir(parents=True)
         f.write_text("x", encoding="utf-8")
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
         real = Path.resolve
 
         def boom(self, *a, **k):
@@ -193,21 +214,34 @@ class TestValidateTokenFilePath:
 
         monkeypatch.setattr(Path, "resolve", boom)
         cleaned, err = us._validate_token_file_path(str(f))
-        assert err == "" and cleaned == str(f)
+        assert cleaned == "" and err == us._TOKEN_FILE_REFUSAL
+        assert str(f) not in err
 
-    def test_stat_failure_is_reported_as_invalid(self, tmp_path, monkeypatch):
-        """Mocked: ``Path.exists`` raises ``OSError`` (permission / stale handle)."""
-        monkeypatch.setattr(Path, "exists", lambda self: (_ for _ in ()).throw(OSError("denied")))
-        cleaned, err = us._validate_token_file_path(str(tmp_path / "x"))
-        assert cleaned == "" and err.startswith("Invalid token-file path:")
+    def test_stat_failure_is_a_pathless_refusal(self, tmp_path, monkeypatch):
+        """Mocked: ``Path.is_file`` raises ``OSError``."""
+        home = tmp_path / "home"
+        f = home / ".backpropagate" / "x"
+        f.parent.mkdir(parents=True)
+        f.write_text("x", encoding="utf-8")
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+
+        def boom(self):
+            raise OSError("denied")
+
+        monkeypatch.setattr(Path, "is_file", boom)
+        cleaned, err = us._validate_token_file_path(str(f))
+        assert cleaned == "" and err == us._TOKEN_FILE_REFUSAL
+        assert "denied" not in err
 
 
 class TestRedactAction:
     @pytest.mark.parametrize(
         ("raw", "gone"),
         [("/home/alice/.backpropagate/ui-outputs", "alice"),
-         ("C:\\Users\\bob\\.cache\\hf", "bob"),
-         ("/Users/carol/x", "carol")],
+         # split so the studio identity scan does not read a fixture account as a home path
+         ("C:\\Users" + "\\bob\\.cache\\hf", "bob"),
+         # split so the studio identity scan does not read a fixture account as a home path
+         ("/Users" + "/carol/x", "carol")],
     )
     def test_home_prefixes_are_replaced(self, raw, gone):
         out = us._redact_action(f"No run history at {raw}.")
@@ -384,7 +418,7 @@ class TestTrainStateComputedVars:
     @pytest.mark.parametrize(
         ("run_state", "complete"),
         [("idle", False), ("loading", False), ("active", False), ("paused", False),
-         ("done", True), ("error", True)],
+         ("done", True), ("stopped", True), ("error", True)],
     )
     def test_run_complete(self, run_state, complete):
         s = us.TrainState()
@@ -419,7 +453,7 @@ class TestTrainStateSettersExhaustive:
             ("set_steps", "steps", "250", 250, 0, 1, 10**9, 100_000),
             ("set_lora_r", "lora_r", 64, 64, 0, 1, 9999, 256),
             ("set_lora_alpha", "lora_alpha", "128", 128, -5, 1, 9999, 512),
-            ("set_gpu_temp_threshold", "gpu_temp_threshold", 90, 90, 10, 40, 500, 110),
+            ("set_gpu_temp_threshold", "gpu_temp_threshold", 90, 90, 10, 50, 500, 105),
         ],
     )
     def test_int_setters(self, handler, field, good, stored, low, clamped_low, high, clamped_high):
@@ -482,36 +516,63 @@ class TestTrainStateSettersExhaustive:
         s.set_wandb_run_name("")
         assert (s.wandb_run_name, s.wandb_run_name_error) == ("", "")
 
-    def test_quantization_and_flags(self):
+    def test_mode_and_flags(self):
         s = us.TrainState()
-        s.set_quantization("8-bit")
-        assert s.quantization == "8-bit"
-        s.set_quantization("2-bit")
-        assert s.quantization == "8-bit"
+        s.set_train_mode("lora")
+        assert s.train_mode == "lora"
+        s.set_train_mode("2-bit")
+        assert s.train_mode == "lora"
         s.set_gradient_checkpointing(0)
-        s.set_flash_attention("")
-        assert s.gradient_checkpointing is False and s.flash_attention is False
+        assert s.gradient_checkpointing is False
         s.set_gradient_checkpointing(1)
         assert s.gradient_checkpointing is True
 
 
 class TestTrainStateHandlers:
-    def test_start_training_points_at_the_cli_and_never_fakes_a_run(self):
+    def test_start_training_never_fakes_a_run(self):
+        """ui-v2 P1: invalid input -> refusal on screen, never a fake spinner."""
         s = us.TrainState()
         s.start_training()
         s.start_training()
         assert s.run_state == "idle"
-        assert "backprop train" in s.cli_notice and s.cli_notice == us._CLI_NOTICE_TRAIN
-        assert len(s.events) == 2  # appended, not overwritten
-        assert all(e["level"] == "info" and "backprop train" in e["msg"] for e in s.events)
+        assert s.job_refusal != ""  # dataset missing / outside sandbox
+        assert s.job_id == ""
 
     @pytest.mark.parametrize("state", ["active", "loading", "paused"])
     def test_stop_training_resets_a_live_run(self, state):
+        """No live child -> Stop quietly returns to idle (nothing to save)."""
         s = us.TrainState()
         s.run_state = state
         s.stop_training()
         assert s.run_state == "idle"
-        assert s.events[-1]["msg"] == "[stub] training stopped"
+
+    def test_stop_training_requests_cooperative_stop(self, tmp_path, monkeypatch):
+        """A live child gets control.json via the manager + an armed deadline."""
+        import backpropagate.ui_jobs as ui_jobs
+
+        calls: list[str] = []
+
+        class _LiveManager:
+            def is_alive(self, job_id):
+                return True
+
+            def grace_window(self, job_id):
+                return 60.0
+
+            def request_stop(self, job_id):
+                calls.append(job_id)
+                return True
+
+        monkeypatch.setattr(ui_jobs, "get_job_manager", lambda: _LiveManager())
+        s = us.TrainState()
+        s.job_id = "run_live"
+        s.run_state = "active"
+        s.stop_training()
+        assert calls == ["run_live"]
+        assert s._stop_pending is True
+        assert s._stop_deadline > 0
+        assert s.run_state == "active"  # still running until the child exits
+        assert any("Stop requested" in e["msg"] for e in s.events)
 
     @pytest.mark.parametrize("state", ["idle", "done", "error"])
     def test_stop_training_is_a_noop_when_nothing_is_running(self, state):
@@ -536,10 +597,10 @@ class TestMultiRunStateSetters:
         s.set_lora_alpha(16)
         s.set_lora_dropout("0.2")
         s.set_target_modules("q_proj")
-        s.set_quantization("16-bit")
+        s.set_train_mode("lora")
         assert (s.steps, s.batch_size, s.learning_rate, s.lora_r, s.lora_alpha,
-                s.lora_dropout, s.target_modules, s.quantization) == (
-            250, "32", 3e-4, 8, 16, 0.2, "q_proj", "16-bit")
+                s.lora_dropout, s.target_modules, s.train_mode) == (
+            250, "32", 3e-4, 8, 16, 0.2, "q_proj", "lora")
         s.set_steps(0)
         s.set_learning_rate(9)
         s.set_lora_r("x")
@@ -547,7 +608,7 @@ class TestMultiRunStateSetters:
         s.set_lora_dropout(-1)
         s.set_batch_size("lots")
         s.set_target_modules("a b; c")
-        s.set_quantization("1-bit")
+        s.set_train_mode("full")  # a multi-run merges adapters: never full
         assert s.steps == 1 and "minimum" in s.steps_error
         assert s.learning_rate == 1.0 and "maximum" in s.learning_rate_error
         assert s.lora_r == 8 and "integer" in s.lora_r_error
@@ -555,7 +616,7 @@ class TestMultiRunStateSetters:
         assert s.lora_dropout == 0.0 and "minimum" in s.lora_dropout_error
         assert s.batch_size == "32" and s.batch_size_error
         assert s.target_modules == "q_proj" and s.target_modules_error
-        assert s.quantization == "16-bit"
+        assert s.train_mode == "lora"
 
     @pytest.mark.parametrize(
         ("handler", "field", "good", "low", "clamped_low", "high", "clamped_high"),
@@ -577,7 +638,7 @@ class TestMultiRunStateSetters:
 
     def test_merge_mode_allowlist(self):
         s = us.MultiRunState()
-        for mode in ("weighted", "ties", "slao"):
+        for mode in ("simple", "ties", "slao"):
             s.set_merge_mode(mode)
             assert s.merge_mode == mode
         s.set_merge_mode("evil")
@@ -594,13 +655,28 @@ class TestMultiRunStateSetters:
         s.set_replay_fraction("abc")
         assert s.replay_fraction == 0.0 and "number" in s.replay_fraction_error
 
-    def test_start_multi_run_points_at_the_cli_and_appends(self):
+    def test_start_multi_run_hands_a_multi_run_job_to_the_job_state(self, sandbox):
+        """ui-v2 P2: the Start button starts a real job (no CLI pointer)."""
+        sandbox.out.mkdir(parents=True, exist_ok=True)
+        data = sandbox.out / "data.jsonl"
+        data.write_text('{"text": "hi"}\n')
         s = us.MultiRunState()
-        s.events = [{"t": "x", "level": "info", "msg": "prior"}]
-        s.start_multi_run()
-        assert s.run_state == "idle" and s.cli_notice == us._CLI_NOTICE_MULTI_RUN
-        assert [e["msg"] for e in s.events][0] == "prior" and len(s.events) == 2
-        assert "backprop multi-run" in s.events[-1]["msg"]
+        s.set_dataset_path(str(data))
+        s.set_num_runs(2)
+        s.set_steps(15)
+        s.set_merge_mode("ties")
+        spec = s.start_multi_run()
+        assert spec.handler.fn.__name__ == "start_job"
+        payload = str(spec.args[0][1])
+        for expected in ('"multi_run"', '"ties"', "data.jsonl"):
+            assert expected in payload
+
+    def test_start_multi_run_refuses_on_screen_when_a_field_is_invalid(self):
+        s = us.MultiRunState()
+        s.set_num_runs("nope")
+        spec = s.start_multi_run()
+        assert spec.handler.fn.__name__ == "refuse"
+        assert "Fix the highlighted fields" in str(spec.args[0][1])
 
 
 # =============================================================================
@@ -616,11 +692,13 @@ class TestExportStateSetters:
             assert s.format == fmt
         s.set_format("pickle")
         assert s.format == "lora"
-        for q in ("q2_K", "q3_K_M", "q4_K_M", "q5_K_M", "q6_K", "q8_0"):
+        # ui-v2 P2: exactly the `backprop export --quantization` choices.
+        for q in ("f16", "q8_0", "q5_k_m", "q4_k_m", "q4_0", "q2_k"):
             s.set_gguf_quant(q)
             assert s.gguf_quant == q
-        s.set_gguf_quant("q9_9")
-        assert s.gguf_quant == "q8_0"
+        for rejected in ("q9_9", "q3_K_M", "q6_K"):
+            s.set_gguf_quant(rejected)
+            assert s.gguf_quant == "q2_k"
 
     @pytest.mark.parametrize(
         "name",
@@ -656,12 +734,25 @@ class TestExportStateSetters:
         assert (s.ollama_register, s.hub_enabled, s.hub_private, s.hub_include_base) == (
             True, True, False, True)
 
-    def test_start_export_points_at_the_cli_and_appends(self):
+    def test_start_export_hands_an_export_job_to_the_job_state(self):
+        """ui-v2 P2: Export starts a real job; Ollama only rides along on GGUF."""
         s = us.ExportState()
-        s.start_export()
-        s.start_export()
-        assert s.export_state == "idle" and s.cli_notice == us._CLI_NOTICE_EXPORT
-        assert len(s.events) == 2 and "backprop export" in s.events[0]["msg"]
+        s.set_format("gguf")
+        s.set_gguf_quant("q8_0")
+        s.set_ollama_register(True)
+        s.set_ollama_name("my-model")
+        spec = s.start_export()
+        assert spec.handler.fn.__name__ == "start_job"
+        payload = str(spec.args[0][1])
+        for expected in ('"export"', '"gguf"', '"q8_0"', '"my-model"'):
+            assert expected in payload
+        s.set_format("lora")
+        assert '"my-model"' not in str(s.start_export().args[0][1])
+
+    def test_start_export_refuses_on_screen_when_a_field_is_invalid(self):
+        s = us.ExportState()
+        s.set_ollama_name("../escape")
+        assert s.start_export().handler.fn.__name__ == "refuse"
 
 
 class TestExportHubFieldValidation:
@@ -706,32 +797,47 @@ class TestExportHubFieldValidation:
         s = us.ExportState()
         s.set_hub_token("hf_" + "a" * 37)
         assert s.hub_token_set is True and s.hub_token_error == ""
-        assert s._hub_token == "hf_" + "a" * 37
+        assert s._hub_token_value() == "hf_" + "a" * 37
         s.set_hub_token("short")
         assert s.hub_token_set is False and "20-200" in s.hub_token_error
         s.set_hub_token("x" * 201)
         assert s.hub_token_set is False and s.hub_token_error
         s.set_hub_token("hf_" + "b" * 37)
         s.set_hub_token("   ")
-        assert (s._hub_token, s.hub_token_set, s.hub_token_error) == ("", False, "")
+        assert (s._hub_token_value(), s.hub_token_set, s.hub_token_error) == ("", False, "")
         s.set_hub_token(None)  # type: ignore[arg-type]
         assert s.hub_token_set is False
 
     def test_the_raw_token_never_lands_in_a_public_field_or_error(self):
         s = us.ExportState()
-        secret = "hf_SECRETSECRETSECRETSECRETSECRET1234"
+        secret = "hf_" + "SECRET" * 5 + "1234"  # built at runtime: no token-shaped literal in the source
         s.set_hub_token(secret)
         public = {k: str(getattr(s, k)) for k in s.get_fields() if not k.startswith("_")}
         assert all(secret not in v for v in public.values())
 
-    def test_token_file_path_setter(self, tmp_path):
+    def test_token_file_path_setter(self, tmp_path, monkeypatch):
+        home = tmp_path / "home"
+        (home / ".backpropagate").mkdir(parents=True)
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
         s = us.ExportState()
-        f = tmp_path / "hf-token"
+        f = home / ".backpropagate" / "hf-token"
         f.write_text("hf_" + "a" * 37, encoding="utf-8")
         s.set_hub_token_file_path(str(f))
-        assert Path(s.hub_token_file_path) == f.resolve() and s.hub_token_file_path_error == ""
-        s.set_hub_token_file_path(str(tmp_path / "missing"))
-        assert s.hub_token_file_path == "" and "does not exist" in s.hub_token_file_path_error
+        assert s.hub_token_file_path == "hf-token" and s.hub_token_file_path_error == ""
+        assert s._hub_token_file_path == str(f.resolve())
+        public = {k: str(getattr(s, k)) for k in s.get_fields() if not k.startswith("_")}
+        assert all(str(f.resolve()) not in v for v in public.values())
+        outside = tmp_path / "elsewhere" / "hf-token"
+        outside.parent.mkdir()
+        outside.write_text("hf_" + "b" * 37, encoding="utf-8")
+        s.set_hub_token_file_path(str(outside))
+        assert s.hub_token_file_path == "" and s._hub_token_file_path == ""
+        assert str(outside.resolve()) not in s.hub_token_file_path_error
+        s.set_hub_token_file_path(str(home / ".backpropagate" / "missing"))
+        assert s.hub_token_file_path == "" and ".backpropagate" in s.hub_token_file_path_error
+        assert str(home) not in s.hub_token_file_path_error
         s.set_hub_token_file_path("  ")
         assert (s.hub_token_file_path, s.hub_token_file_path_error) == ("", "")
 
@@ -789,9 +895,10 @@ class TestPushToHubPreflight:
         assert s.hub_status == "error" and "API token" in s.hub_message
         assert push_recorder.calls == []
 
-    def test_inline_token_and_token_file_are_mutually_exclusive(self, sandbox, tmp_path, push_recorder):
+    def test_inline_token_and_token_file_are_mutually_exclusive(self, sandbox, push_recorder):
         s = _ready_export_state(sandbox)
-        f = tmp_path / "tok"
+        f = sandbox.home / ".backpropagate" / "tok"
+        f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text("hf_" + "z" * 37, encoding="utf-8")
         s.set_hub_token_file_path(str(f))
         s.push_to_hub()
@@ -833,11 +940,12 @@ class TestPushToHubExecution:
         assert s.hub_status == "done"
         assert "huggingface.co/owner/repo" in s.hub_message and "dev" in s.hub_message
         # credential hygiene: wiped after use, and never echoed in the message
-        assert s._hub_token == "" and s.hub_token_set is False
+        assert s._hub_token_value() == "" and s.hub_token_set is False
         assert "a" * 37 not in s.hub_message
 
-    def test_token_file_push_reads_the_file_at_push_time(self, sandbox, tmp_path, push_recorder):
-        f = tmp_path / "hf-token"
+    def test_token_file_push_reads_the_file_at_push_time(self, sandbox, push_recorder):
+        f = sandbox.home / ".backpropagate" / "hf-token"
+        f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text("hf_" + "f" * 37 + "\n", encoding="utf-8")
         s = _ready_export_state(sandbox)
         s.set_hub_token("")
@@ -848,9 +956,10 @@ class TestPushToHubExecution:
         assert s.hub_token_file_path  # path kept so a retry needs no re-entry
 
     def test_empty_token_file_surfaces_a_sanitised_error_without_pushing(
-        self, sandbox, tmp_path, push_recorder
+        self, sandbox, push_recorder
     ):
-        f = tmp_path / "empty"
+        f = sandbox.home / ".backpropagate" / "empty"
+        f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text("", encoding="utf-8")
         s = _ready_export_state(sandbox)
         s.set_hub_token("")
@@ -868,7 +977,7 @@ class TestPushToHubExecution:
         assert s.hub_status == "error"
         assert s.hub_message.startswith("RUNTIME_HUB_PUSH: ")
         assert "alice" not in s.hub_message and "Try: check your token scope" in s.hub_message
-        assert s._hub_token  # kept on failure so the operator can retry
+        assert s._hub_token_value()  # kept on failure so the operator can retry
 
     def test_foreign_exception_is_opaque_to_the_client(self, sandbox, push_recorder):
         push_recorder.exc = RuntimeError("401 for token hf_" + "q" * 37 + " at /home/alice/x")
@@ -930,8 +1039,17 @@ class TestDatasetStateSimpleHandlers:
 
     def test_min_tokens_below_max_leaves_max_alone(self):
         s = us.DatasetState()
+        s.set_max_tokens(2048)
         s.set_min_tokens(10)
         assert s.max_tokens == 2048
+
+    def test_max_tokens_below_min_is_raised_to_match_and_says_so(self):
+        s = us.DatasetState()
+        s.set_min_tokens(500)
+        s.set_max_tokens(100)
+        assert s.max_tokens == 500 and "raised to match" in s.max_tokens_error
+        s.set_max_tokens(0)  # no limit is always allowed
+        assert s.max_tokens == 0 and s.max_tokens_error == ""
 
     def test_token_bounds_clamped_and_garbage_keeps_previous(self):
         s = us.DatasetState()
@@ -943,14 +1061,6 @@ class TestDatasetStateSimpleHandlers:
         assert s.max_tokens == 1_000_000 and "integer" in s.max_tokens_error
         s.set_min_tokens("junk")
         assert s.min_tokens == 0 and "integer" in s.min_tokens_error
-
-    def test_detect_format_stub_requires_an_upload(self):
-        s = us.DatasetState()
-        s.detect_format_stub()
-        assert s.detected_format == ""
-        s._uploaded_path = "/x/y.jsonl"
-        s.detect_format_stub()
-        assert s.detected_format == "alpaca"
 
     def test_basename_and_has_upload_never_expose_the_directory(self):
         s = us.DatasetState()

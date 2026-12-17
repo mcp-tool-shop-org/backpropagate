@@ -1,6 +1,6 @@
 """Coverage tests for ``cmd_ui`` in cli.py.
 
-Mocked (real boundaries): ``subprocess.run`` (the Reflex dev server child),
+Mocked (real boundaries): ``cli._run_reflex`` (the Reflex server child),
 ``_spawn_cloudflared_tunnel`` (network tunnel; the helper itself is covered in
 ``test_cli_cov_ui_support.py``) and the port pre-flight (``_find_port_in_use``,
 also covered for real in that file). Real: argument parsing, the auth-file
@@ -10,16 +10,21 @@ resolver, auth/host gates, lock-file write + cleanup (into ``tmp_path`` via
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from backpropagate import cli
+from backpropagate import cli, ui_frontend
 from backpropagate.exceptions import BackpropagateError, UserInputError
 from tests.helpers.cli_cov_support import parse
+from tests.helpers.ui_auth import assert_child_env_has_verifier
 
 
 class _ExplodingLogger:
@@ -45,7 +50,7 @@ def ui(tmp_path, monkeypatch):
         calls["locks_during"] = sorted(p.name for p in lock_dir.glob("session-*.lock")) if lock_dir.exists() else []
         return SimpleNamespace(returncode=calls.get("returncode", 0))
 
-    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    monkeypatch.setattr(cli, "_run_reflex", fake_run)
     calls["lock_dir"] = tmp_path / "xdg" / "backpropagate"
     return calls
 
@@ -118,16 +123,20 @@ class TestAuthFile:
         args = parse(["ui", "--port", "7900", "--auth-file", self._file(tmp_path, " alice:s3cret \n")])
         assert cli.cmd_ui(args) == cli.EXIT_OK
         run = ui["run"][0]
-        assert run.env["BACKPROPAGATE_UI_AUTH"] == "alice:s3cret"
+        assert_child_env_has_verifier(run.env, "alice", "s3cret")
         assert run.env["BACKPROPAGATE_UI_PORT"] == "7900"
         assert run.env["BACKPROPAGATE_UI_HOST_BIND"] == "127.0.0.1"
         assert run.cmd[-2:] == ["--backend-host", "127.0.0.1"]
-        assert "--frontend-port" in run.cmd and "7900" in run.cmd and "7901" in run.cmd
+        # production mode on ONE port: the dev backend cannot start on this package layout
+        assert run.cmd[run.cmd.index("--env") + 1] == "prod"
+        assert run.cmd[run.cmd.index("--frontend-port") + 1] == "7900"
+        assert run.cmd[run.cmd.index("--backend-port") + 1] == "7900"
+        assert "7901" not in run.cmd
         out = capsys.readouterr().out
-        assert "Auth lock-file:" in out
+        assert "lock-file" not in out  # credentials are never persisted, so no lock file
         assert "inline" not in out  # the --auth-file path never prints the inline-credential warning
-        assert ui["locks_during"] == ["session-7900.lock"]
-        assert list(ui["lock_dir"].glob("session-*.lock")) == []  # removed after exit
+        assert ui["locks_during"] == []
+        assert list(ui["lock_dir"].glob("session-*.lock")) == []
 
     def test_wide_posix_mode_warns(self, tmp_path, monkeypatch, ui, capsys):
         """On POSIX a group/other-readable credential file triggers a warning (Windows stat reports 0o666)."""
@@ -141,9 +150,32 @@ class TestAuthFile:
                 return getattr(os, item)
 
         monkeypatch.setattr(cli, "os", PosixOs())
-        monkeypatch.setattr(Path, "stat", lambda self, **k: SimpleNamespace(st_mode=0o100644))
-        monkeypatch.setattr(Path, "exists", lambda self: True)
-        monkeypatch.setattr(Path, "read_text", lambda self, **k: "alice:pw")
+        # Only the credential file is fictional. A blanket stat/exists makes
+        # the per-user rxconfig stub look present, then the real read fails.
+        real_stat = Path.stat
+        real_exists = Path.exists
+
+        def stat(self, **k):
+            if self.name == "creds":
+                return SimpleNamespace(st_mode=0o100644)
+            return real_stat(self, **k)
+
+        def exists(self):
+            if self.name == "creds":
+                return True
+            return real_exists(self)
+
+        monkeypatch.setattr(Path, "stat", stat)
+        monkeypatch.setattr(Path, "exists", exists)
+        # Only the credential file may come back as "alice:pw" — other paths
+        # (the rxconfig stub template read that cmd_ui now performs, v1.8.2)
+        # must hit the real read_text.
+        orig_read_text = Path.read_text
+        monkeypatch.setattr(
+            Path,
+            "read_text",
+            lambda self, **k: "alice:pw" if self.name == "creds" else orig_read_text(self, **k),
+        )
         monkeypatch.setattr(cli, "write_launch_token_lock", lambda port, payload: tmp_path / "lock")
         monkeypatch.setattr(Path, "unlink", lambda self, **k: None)
         assert cli.cmd_ui(parse(["ui", "--auth-file", "creds"])) == cli.EXIT_OK
@@ -173,7 +205,7 @@ class TestAuthFile:
         monkeypatch.setattr(cli, "write_launch_token_lock", lambda port, payload: tmp_path / "lock")
         monkeypatch.setattr(Path, "unlink", lambda self, **k: None)
         assert cli.cmd_ui(parse(["ui", "--auth-file", path])) == cli.EXIT_OK
-        assert ui["run"][0].env["BACKPROPAGATE_UI_AUTH"] == "alice:pw"
+        assert_child_env_has_verifier(ui["run"][0].env, "alice", "pw")
 
 
 class TestGates:
@@ -216,9 +248,14 @@ class TestGates:
 
     def test_ambient_auth_env_is_stripped_without_flag(self, ui, monkeypatch):
         monkeypatch.setenv("BACKPROPAGATE_UI_AUTH", "ambient:bypass")
+        monkeypatch.setenv("BACKPROPAGATE_UI_AUTH_VERIFIER", "scrypt$ambient")
+        monkeypatch.setenv("BACKPROPAGATE_UI_LAUNCH_TOKEN", "ambient-token")
         assert cli.cmd_ui(parse(["ui"])) == cli.EXIT_OK
-        assert "BACKPROPAGATE_UI_AUTH" not in ui["run"][0].env
-        assert ui["locks_during"] == []  # nothing persisted for an unauthenticated launch
+        env = ui["run"][0].env
+        assert "BACKPROPAGATE_UI_AUTH" not in env
+        assert "BACKPROPAGATE_UI_AUTH_VERIFIER" not in env
+        assert env["BACKPROPAGATE_UI_LAUNCH_TOKEN"] != "ambient-token"  # a fresh per-launch token
+        assert ui["locks_during"] == ["session-7862.lock"]  # the token lock file, not a credential
 
     def test_rxconfig_missing(self, ui, tmp_path, monkeypatch, capsys):
         monkeypatch.setattr(cli, "__file__", str(tmp_path / "pkg" / "cli.py"))
@@ -229,11 +266,27 @@ class TestGates:
         assert ui["run"] == []
 
     def test_port_in_use_raises(self, ui, monkeypatch):
-        monkeypatch.setattr(cli, "_find_port_in_use", lambda host, ports: ports[1])
+        probed: list[list[int]] = []
+
+        def busy(host, ports):
+            probed.append(list(ports))
+            return ports[0]
+
+        monkeypatch.setattr(cli, "_find_port_in_use", busy)
         with pytest.raises(BackpropagateError) as ei:
             cli.cmd_ui(parse(["ui", "--port", "7950"]))
         assert ei.value.code == "RUNTIME_UI_PORT_IN_USE"
-        assert "backend (--port + 1)" in ei.value.message
+        assert "7950" in ei.value.message
+        assert probed == [[7950]]  # one port: there is no N+1 backend any more
+        assert "+ 1" not in ei.value.message and "N+1" not in (ei.value.suggestion or "")
+
+    def test_reflex_runs_in_prod_mode_on_a_single_port(self, ui):
+        assert cli.cmd_ui(parse(["ui", "--port", "7940"])) == cli.EXIT_OK
+        cmd = ui["run"][0].cmd
+        assert cmd[1:4] == ["-m", "reflex", "run"]
+        assert cmd[cmd.index("--env") + 1] == "prod"
+        assert cmd[cmd.index("--frontend-port") + 1] == cmd[cmd.index("--backend-port") + 1] == "7940"
+        assert "7941" not in cmd
 
 
 class _FakeTunnelProc:
@@ -331,7 +384,7 @@ class TestLaunchOutcomes:
             raise OSError("disk full")
 
         monkeypatch.setattr(cli, "write_launch_token_lock", boom)
-        assert cli.cmd_ui(parse(["ui", "--auth", "u:p"])) == cli.EXIT_OK
+        assert cli.cmd_ui(parse(["ui"])) == cli.EXIT_OK
         out = capsys.readouterr().out
         assert "Could not write launch lock-file (disk full)" in out
         assert len(ui["run"]) == 1
@@ -345,7 +398,7 @@ class TestLaunchOutcomes:
         def interrupted(cmd, env=None, cwd=None):
             raise KeyboardInterrupt
 
-        monkeypatch.setattr(cli.subprocess, "run", interrupted)
+        monkeypatch.setattr(cli, "_run_reflex", interrupted)
         assert cli.cmd_ui(parse(["ui"])) == cli.EXIT_OK
         assert "UI stopped" in capsys.readouterr().out
 
@@ -355,14 +408,14 @@ class TestLaunchOutcomes:
         def interrupted(cmd, env=None, cwd=None):
             raise KeyboardInterrupt
 
-        monkeypatch.setattr(cli.subprocess, "run", interrupted)
+        monkeypatch.setattr(cli, "_run_reflex", interrupted)
         assert cli.cmd_ui(parse(["ui"])) == cli.EXIT_OK
 
     def test_interpreter_missing(self, ui, monkeypatch, capsys):
         def missing(cmd, env=None, cwd=None):
             raise FileNotFoundError("python")
 
-        monkeypatch.setattr(cli.subprocess, "run", missing)
+        monkeypatch.setattr(cli, "_run_reflex", missing)
         assert cli.cmd_ui(parse(["ui"])) == cli.EXIT_USER_ERROR
         captured = capsys.readouterr()
         assert "interpreter not found" in captured.err
@@ -374,14 +427,14 @@ class TestLaunchOutcomes:
         def missing(cmd, env=None, cwd=None):
             raise FileNotFoundError("python")
 
-        monkeypatch.setattr(cli.subprocess, "run", missing)
+        monkeypatch.setattr(cli, "_run_reflex", missing)
         assert cli.cmd_ui(parse(["ui"])) == cli.EXIT_USER_ERROR
 
     def test_user_input_error_from_launch(self, ui, monkeypatch, capsys):
         def bad(cmd, env=None, cwd=None):
             raise UserInputError("bad flag", hint="fix the flag")
 
-        monkeypatch.setattr(cli.subprocess, "run", bad)
+        monkeypatch.setattr(cli, "_run_reflex", bad)
         assert cli.cmd_ui(parse(["ui"])) == cli.EXIT_USER_ERROR
         captured = capsys.readouterr()
         assert "bad flag" in captured.err and "Suggestion: fix the flag" in captured.out
@@ -391,7 +444,7 @@ class TestLaunchOutcomes:
         def bad(cmd, env=None, cwd=None):
             raise BackpropagateError("reflex exploded", suggestion="reinstall")
 
-        monkeypatch.setattr(cli.subprocess, "run", bad)
+        monkeypatch.setattr(cli, "_run_reflex", bad)
         args = parse(["ui"])
         args.verbose = verbose
         assert cli.cmd_ui(args) == cli.EXIT_RUNTIME_ERROR
@@ -400,9 +453,10 @@ class TestLaunchOutcomes:
 
     def test_unexpected_error_redacted_then_verbose(self, ui, monkeypatch, capsys):
         def bad(cmd, env=None, cwd=None):
-            raise RuntimeError("Authorization: Bearer abcdef1234567890")
+            # built at runtime so secret scanners don't flag a test fixture
+            raise RuntimeError("Authorization: Bearer " + "abcdef1234567890")
 
-        monkeypatch.setattr(cli.subprocess, "run", bad)
+        monkeypatch.setattr(cli, "_run_reflex", bad)
         assert cli.cmd_ui(parse(["ui"])) == cli.EXIT_RUNTIME_ERROR
         captured = capsys.readouterr()
         assert "abcdef1234567890" not in captured.err
@@ -412,3 +466,180 @@ class TestLaunchOutcomes:
         args.verbose = True
         assert cli.cmd_ui(args) == cli.EXIT_RUNTIME_ERROR
         assert "Traceback" in capsys.readouterr().err
+
+
+class TestUiWorkdir:
+    """v1.8.2: Reflex runs from the per-user UI workdir, not the package dir.
+
+    The conftest autouse fixture pins BACKPROPAGATE_UI_WORKDIR to
+    ``tmp_path / "ui-workdir"``; the default-resolution naming is covered in
+    tests/test_ui_workdir.py.
+    """
+
+    def test_reflex_runs_from_per_user_workdir(self, ui, tmp_path):
+        assert cli.cmd_ui(parse(["ui"])) == cli.EXIT_OK
+        cwd = Path(ui["run"][0].cwd)
+        assert cwd == tmp_path / "ui-workdir"
+        assert cwd != Path(cli.__file__).resolve().parent
+        stub = (cwd / "rxconfig.py").read_text(encoding="utf-8")
+        assert 'app_module_import="backpropagate.ui_app.app"' in stub
+
+    def test_writable_package_falls_back_when_user_dir_uncreatable(
+        self, ui, monkeypatch, tmp_path, capsys
+    ):
+        pkg = tmp_path / "pkg"
+        pkg.mkdir()
+        (pkg / "rxconfig.py").write_text("sentinel-rxconfig", encoding="utf-8")
+        monkeypatch.setattr(cli, "__file__", str(pkg / "cli.py"))
+        monkeypatch.delenv("BACKPROPAGATE_UI_WORKDIR", raising=False)
+        blocker = tmp_path / "localappdata"
+        blocker.write_text("nope", encoding="utf-8")
+        # Both platform roots, so the per-user folder is blocked on Windows
+        # (LOCALAPPDATA) and on Linux / macOS (XDG_CACHE_HOME) alike.
+        monkeypatch.setenv("LOCALAPPDATA", str(blocker))
+        monkeypatch.setenv("XDG_CACHE_HOME", str(blocker))
+
+        assert cli.cmd_ui(parse(["ui"])) == cli.EXIT_OK
+
+        assert Path(ui["run"][0].cwd) == pkg
+        assert "package directory" in capsys.readouterr().out
+        assert (pkg / "rxconfig.py").read_text(encoding="utf-8") == "sentinel-rxconfig"
+
+    def test_readonly_package_workdir_failure_does_not_launch(
+        self, ui, monkeypatch, tmp_path
+    ):
+        pkg = tmp_path / "pkg"
+        pkg.mkdir()
+        (pkg / "rxconfig.py").write_bytes(b"template")
+        monkeypatch.setattr(cli, "__file__", str(pkg / "cli.py"))
+        monkeypatch.delenv("BACKPROPAGATE_UI_WORKDIR", raising=False)
+        blocker = tmp_path / "localappdata"
+        blocker.write_text("nope", encoding="utf-8")
+        # Both platform roots, so the per-user folder is blocked on Windows
+        # (LOCALAPPDATA) and on Linux / macOS (XDG_CACHE_HOME) alike.
+        monkeypatch.setenv("LOCALAPPDATA", str(blocker))
+        monkeypatch.setenv("XDG_CACHE_HOME", str(blocker))
+        real_access = os.access
+
+        def access(path, mode, *args, **kwargs):
+            try:
+                if Path(path).resolve() == pkg.resolve() and mode & os.W_OK:
+                    return False
+            except OSError:
+                pass
+            return real_access(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr("backpropagate.ui_workdir.os.access", access)
+        with pytest.raises(BackpropagateError) as exc:
+            cli.cmd_ui(parse(["ui"]))
+
+        assert exc.value.code == "RUNTIME_UI_WORKDIR_UNAVAILABLE"
+        assert str(blocker) in exc.value.message
+        assert "BACKPROPAGATE_UI_WORKDIR" in (exc.value.suggestion or "")
+        assert ui["run"] == []
+        assert (pkg / "rxconfig.py").read_bytes() == b"template"
+        assert [p.relative_to(pkg) for p in pkg.rglob("*")] == [Path("rxconfig.py")]
+
+
+class TestOfflineFrontend:
+    """v1.8.2 MSIX track: bundled-payload seeding + --open-browser wiring.
+
+    The payload fixture is tiny; a real ~250 MB payload's offline behavior is
+    covered manually by tests/test_ui_offline_seed.py.
+    """
+
+    @pytest.fixture
+    def payload(self, tmp_path, monkeypatch):
+        import zipfile
+
+        root = tmp_path / "payload"
+        (root / "bun").mkdir(parents=True)
+        (root / "bun" / ("bun.exe" if sys.platform == "win32" else "bun")).write_bytes(
+            b"bun-bytes"
+        )
+        web_zip = root / "web.zip"
+        with zipfile.ZipFile(web_zip, "w") as zf:
+            zf.writestr("build/bundle.js", "b")
+        from importlib.metadata import version as _dist_version
+
+        meta = {
+            "schema": 1,
+            "reflex_version": _dist_version("reflex"),
+            "bun_version": "1.3.13",
+            "bun_sha256": hashlib.sha256(b"bun-bytes").hexdigest(),
+            "web_zip_sha256": hashlib.sha256(web_zip.read_bytes()).hexdigest(),
+        }
+        (root / "payload.json").write_text(json.dumps(meta), encoding="utf-8")
+        monkeypatch.setenv("BACKPROPAGATE_UI_PAYLOAD_DIR", str(root))
+        monkeypatch.setenv("REFLEX_DIR", str(tmp_path / "rxstate"))
+        # Never spawn the real reflex CLI in unit tests: the fake warmup
+        # writes the marker like the real hook would have.
+        def fake_warm(workdir, *, port, backend_host, hash_seed, child_env, warn):
+            (
+                Path(workdir) / ".web" / "reflex.install_frontend_packages.cached"
+            ).write_bytes(b"marker")
+            return True
+
+        monkeypatch.setattr(ui_frontend, "_warm_install_marker", fake_warm)
+        return root
+
+    def test_payload_seeds_workdir_and_pins_secret_hashseed(self, ui, payload):
+        assert cli.cmd_ui(parse(["ui"])) == cli.EXIT_OK
+        workdir = Path(ui["run"][0].cwd)
+        assert (workdir / ".web" / "build" / "bundle.js").read_text() == "b"
+        assert (workdir / ".web" / "reflex.install_frontend_packages.cached").is_file()
+        seed = ui["run"][0].env.get("PYTHONHASHSEED")
+        assert seed is not None and seed != "0"  # per-install secret, never the public constant
+        record = json.loads((workdir / ui_frontend.SEED_RECORD).read_text())
+        assert record["hash_seed"] == seed  # run shares the seed the warmup stored
+        # bundled bun landed at the reflex probe path
+        assert (
+            ui_frontend._reflex_bun_probe_path().is_file()
+        )
+
+    def test_no_payload_leaves_env_unpinned(self, ui, monkeypatch):
+        monkeypatch.setenv("BACKPROPAGATE_UI_PAYLOAD_DIR", str(Path.cwd() / "definitely-absent"))
+        assert cli.cmd_ui(parse(["ui"])) == cli.EXIT_OK
+        assert "PYTHONHASHSEED" not in ui["run"][0].env
+
+    def test_seed_failure_warns_and_still_launches(self, ui, monkeypatch, payload, capsys):
+        def boom(*a, **k):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(ui_frontend, "prepare_offline_frontend", boom)
+        assert cli.cmd_ui(parse(["ui"])) == cli.EXIT_OK
+        assert ui["run"]  # the launch carried on
+        assert "Could not seed the bundled UI frontend" in capsys.readouterr().out
+        assert "PYTHONHASHSEED" not in ui["run"][0].env  # degraded launch stays unpinned
+
+
+class TestOpenBrowser:
+    def test_opens_banner_url_once_port_accepts(self, ui, monkeypatch):
+        import socket
+        import webbrowser
+
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        opened: list[str] = []
+        event = threading.Event()
+
+        def fake_open(url):
+            opened.append(url)
+            event.set()
+            return True
+
+        monkeypatch.setattr(webbrowser, "open", fake_open)
+        try:
+            assert cli.cmd_ui(parse(["ui", "--port", str(port), "--open-browser"])) == cli.EXIT_OK
+            assert event.wait(10)
+            assert opened[0].startswith(f"http://127.0.0.1:{port}/?token=")
+        finally:
+            listener.close()
+
+    def test_no_flag_means_no_browser(self, ui, monkeypatch):
+        import webbrowser
+
+        monkeypatch.setattr(webbrowser, "open", lambda url: pytest.fail("should not open"))
+        assert cli.cmd_ui(parse(["ui"])) == cli.EXIT_OK

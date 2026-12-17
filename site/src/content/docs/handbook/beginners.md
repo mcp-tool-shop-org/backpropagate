@@ -15,8 +15,8 @@ Large language models (LLMs) like Qwen and Llama are trained on broad internet t
 
 Before you start, make sure you have:
 
-- **Python 3.10 or newer** -- check with `python --version`
-- **A CUDA GPU with 8GB+ VRAM** -- NVIDIA RTX 3060 or better. Check with `nvidia-smi`
+- **Python 3.11 or newer** -- check with `python --version`
+- **An NVIDIA GPU with 8 GB of memory or more** -- RTX 3060 or better. 8 GB trains the 1B to 3B models; a 7B wants 16 GB. Check with `nvidia-smi`
 - **PyTorch 2.0+** with CUDA support -- install from [pytorch.org](https://pytorch.org/)
 - **Ollama** (optional) -- for running your exported model locally. Install from [ollama.com](https://ollama.com)
 
@@ -122,7 +122,7 @@ my-model/
 └── tokenizer.json            <- copied from the base model
 ```
 
-To know it worked: `adapter_model.safetensors` should be a few hundred MB to ~1.5 GB on a 7B base (v1.3 default is rank 256 + all-linear; pass `--lora-preset=fast` for the v1.2.x rank-16 ~50–200 MB footprint), and `backprop info` should show no errors. If the loss decreased over the run (you'll see logging lines every 10 steps), the model learned something.
+To know it worked: `adapter_model.safetensors` should be a few hundred MB to ~1.5 GB on a 7B base (rank 256 on every linear layer when it fits your GPU; rank 64 is about a quarter of that size, and `--lora-preset=fast`, rank 16, is ~50–200 MB), and `backprop info` should show no errors. If the loss decreased over the run (you'll see logging lines every 10 steps), the model learned something.
 
 If something went wrong, see the [troubleshooting page](/backpropagate/handbook/troubleshooting/) — it's keyed by what you actually saw in stderr.
 

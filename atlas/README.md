@@ -1,26 +1,19 @@
 # backpropagate: how it works
 
-Mapped at 2026-10-01 from commit 9d35807 by Atlas 1.24.0.
+Mapped at 2026-12-07 from commit 60bc34a by Atlas 1.28.0.
 
 ## What this is
 
-13 parts, mostly Python (214 files), shell (11), Astro (2), CSS (2), JavaScript (2) and TypeScript (2). Work enters through 13 doors; the busiest is CI, which reaches 6 parts. It publishes to npm and PyPI, and a container image. It deploys a site to GitHub Pages. People run backprop and backpropagate.
+13 parts, mostly Python (273 files), shell (11), Astro (2), CSS (2), JavaScript (2) and TypeScript (2). Work enters through 13 doors; the busiest is CI, which reaches 6 parts. It publishes to npm and PyPI, and a container image. It deploys a site to GitHub Pages. People run backprop and backpropagate.
 
-## What changed since 2026-10-01 (9bf15fd)
+## What changed since 2026-12-07 (232939f)
 
-- fuzz now imports backpropagate.
-- tests now imports fuzz.
-- Fuzz (.github/workflows/fuzz.yml) is a new door. It starts by hand. It runs no file this map can see.
-- .github/workflows/fuzz.yml is now read by tests/test_fuzz_harnesses.py.
-- requirements/fuzz.txt is now read by .github/workflows/fuzz.yml and tests/test_fuzz_harnesses.py.
-- fuzz is a new part, drawn from `fuzz/**`.
-- requirements is a new part, drawn from `requirements/**`.
-- 205 files added, 13 moved and 7 changed content, across 6 parts.
+Nothing structural changed since 2026-12-07; 1 file removed and 1 changed content.
 
 ## What comes in
 
-1. **CI.** On a pull request to main; on a push to main touching 11 paths; or by hand. Runs backpropagate/cli.py, scripts/ci_install_locked.sh, tests/ and 1 more; checks backpropagate/, requirements/build-backend.txt and requirements/uv.txt; packs LICENSE, README.md, pyproject.toml and 1 more into an image.
-2. **Publish.** When a release is published; when the workflow Release completes; or by hand. Runs backpropagate/cli.py; checks backpropagate/, requirements/build-backend.txt and requirements/uv.txt; packs LICENSE, README.md, pyproject.toml and 1 more into an image.
+1. **CI.** On a pull request to main; on a push to main touching 11 paths; or by hand. Runs backpropagate/cli.py, scripts/ci_install_locked.sh, tests/ and 1 more; checks backpropagate/, requirements/build-backend.txt and requirements/uv.txt; packs LICENSE, README.md, docker/fetch_bun.py and 2 more into an image.
+2. **Publish.** When a release is published; when the workflow Release completes; or by hand. Runs backpropagate/cli.py; checks backpropagate/, requirements/build-backend.txt and requirements/uv.txt; packs LICENSE, README.md, docker/fetch_bun.py and 2 more into an image.
 3. **Release.** When a tag matching `v*` is pushed; or by hand. Runs scripts/ci_install_locked.sh; checks pyproject.toml.
 4. **Nightly Train Smoke.** On a schedule (`0 4 * * 1`), Monday at 04:00 UTC; or by hand. Runs scripts/nightly_train_smoke.py.
 5. **Doc Drift Check.** On a pull request to main; on a push to main touching 7 paths; or by hand. Runs scripts/check_doc_drift.py.
@@ -35,11 +28,11 @@ Mapped at 2026-10-01 from commit 9d35807 by Atlas 1.24.0.
 
 ## What happens through CI
 
-1. The workflow runs backpropagate/cli.py in backpropagate, verify.sh in the repository root, scripts/ci_install_locked.sh in scripts and tests/ in tests; it checks backpropagate/ in backpropagate and requirements/build-backend.txt and requirements/uv.txt in requirements; it packs 4 files in the repository root into an image.
+1. The workflow runs backpropagate/cli.py in backpropagate, verify.sh in the repository root, scripts/ci_install_locked.sh in scripts and tests/ in tests; it checks backpropagate/ in backpropagate and requirements/build-backend.txt and requirements/uv.txt in requirements; it packs 4 files in the repository root and docker/fetch_bun.py into an image.
    1. Inside backpropagate/cli.py, `main` does, in order: `logging_config.py` (5 steps).
 2. That reaches fuzz (6 files).
 3. It uploads coverage to Codecov.
-4. It scans code with CodeQL.
+4. It uploads a SARIF report to code scanning.
 
 ## Who reads the results
 
@@ -47,7 +40,7 @@ CI writes nothing this map can see.
 
 ## The other doors
 
-**Publish** runs backpropagate/cli.py, checks backpropagate/, requirements/build-backend.txt and requirements/uv.txt, packs LICENSE, README.md, pyproject.toml and 1 more into an image, publishes to PyPI and a container image, and uploads dist/* and files named at run time to the release.
+**Publish** runs backpropagate/cli.py, checks backpropagate/, requirements/build-backend.txt and requirements/uv.txt, packs LICENSE, README.md, docker/fetch_bun.py and 2 more into an image, publishes to PyPI and a container image, and uploads dist/* and files named at run time to the release.
 
 **Release** runs scripts/ci_install_locked.sh, checks pyproject.toml, publishes to npm, creates a GitHub release, and uploads backpropagate-npm-sbom.cdx.json and backpropagate-sbom.cdx.json to the release.
 
@@ -55,7 +48,7 @@ CI writes nothing this map can see.
 
 **Doc Drift Check** runs scripts/check_doc_drift.py.
 
-**Mutation testing (mutmut)** runs scripts/ci_install_locked.sh, commits .github/mutmut-baseline.txt and pushes to a branch for review, never to main, and opens a pull request.
+**Mutation testing (mutmut)** runs scripts/ci_install_locked.sh.
 
 **Pages deploy** runs site/astro.config.mjs and site/src/, and deploys the site.
 
@@ -63,7 +56,7 @@ CI writes nothing this map can see.
 
 **Fuzz** runs no file this map can see.
 
-**OpenSSF Scorecard** runs no file this map can see and scans code with CodeQL.
+**OpenSSF Scorecard** runs no file this map can see and uploads a SARIF report to code scanning.
 
 **backprop** (a command people run) runs backpropagate/cli.py.
 
@@ -82,11 +75,15 @@ CI writes nothing this map can see.
 
 ## What tends to change together
 
-No two source files, other than a file and its own test, changed together often enough to name.
+- **backpropagate/ui_app/pages/models.py** and **backpropagate/ui_app/pages/train.py** changed together in 4 of 6 commits, inside the backpropagate part.
+- **backpropagate/ui_app/pages/export.py** and **backpropagate/ui_app/pages/models.py** changed together in 4 of 7 commits, inside the backpropagate part.
+- **backpropagate/ui_app/pages/models.py** and **backpropagate/ui_app/pages/run_detail.py** changed together in 4 of 7 commits, inside the backpropagate part.
+- **backpropagate/ui_app/pages/run_detail.py** and **backpropagate/ui_app/pages/train.py** changed together in 4 of 7 commits, inside the backpropagate part.
+- **backpropagate/ui_app/pages/train.py** and **tests/test_ui_cov_pages.py** changed together in 4 of 7 commits, and the tests part imports the backpropagate part.
 
-1 file changed together with its own test, as expected.
+Confidence is low: fewer than 20 source files reach 10 revisions in the window.
 
-Window: 180 days; a pair counts from 10 shared commits, since 21 source files reach 10 revisions; the floor falls to 3 when fewer than 20 do.
+Window: 180 days; a pair counts from 3 shared commits, since 5 source files reach 10 revisions; the floor rises to 10 when 25 do.
 
 ## What no test touches
 
@@ -106,7 +103,7 @@ No two parts export a helper that looks alike.
 
 ## Hand-authored
 
-People write .claude/, .github/, assets/, docs/, examples/, requirements/ and site/; 8 writes with paths built at run time may land here.
+People write .claude/, .github/, assets/, docs/, examples/, requirements/ and site/; 13 writes with paths built at run time may land here.
 
 ## Where to start
 
@@ -117,13 +114,16 @@ Read those in order to follow one pull request end to end.
 ## What this map cannot see
 
 - 56 import sites name a declared dependency that shares its name with a local module (datasets); they are read as the dependency, which is not in this repository.
-- 14 imports could not be resolved: `backpropagate/trainer.py` imports a path built at run time; `tests/test_fp8_smoke.py` imports a path built at run time; `tests/test_full_ft_offload_smoke.py` imports a path built at run time; and 11 more.
-- 8 writes and 10 reads use paths built at run time and are not named here.
-- 31 writes and 64 reads go to a path their caller passes, not to this repository.
-- 3 writes go to a temporary directory, not to this repository.
+- 16 imports could not be resolved: `backpropagate/trainer.py` imports a path built at run time; `tests/test_fp8_smoke.py` imports a path built at run time; `tests/test_full_ft_offload_smoke.py` imports a path built at run time; and 13 more.
+- 13 writes and 19 reads use paths built at run time and are not named here.
+- 50 writes and 107 reads go to a path their caller passes, not to this repository.
+- 5 writes and 4 reads go to the home directory (.backpropagate/, .cache/ and AppData/), not to this repository.
+- 4 writes go to a temporary directory, not to this repository.
+- 2 reads go to the directory the command is run in, not to this repository.
 - 1 write goes to the home directory (AppData/, Library/ and backpropagate/) or a path its caller passes, not to this repository.
-- 1 read goes to the directory the command is run in, not to this repository.
-- 1 read goes to the home directory (.cache/), not to this repository.
+- 1 write goes to a temporary directory or a path its caller passes, not to this repository.
 - There is a compose.yaml that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.
+- 1 file belongs to no part: docker/fetch_bun.py.
+- Statistics confidence is low: fewer than 20 source files reach 10 revisions in the window.
 
 Regenerate with `npx --yes @dogfood-lab/atlas map`.

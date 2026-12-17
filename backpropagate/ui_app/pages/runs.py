@@ -30,10 +30,12 @@ from __future__ import annotations
 
 import reflex as rx
 
-from backpropagate.ui_state import RunsState
+from backpropagate.ui_state import RunsState, TrainState
 
 from ..chrome import BpFooter, BpHeader, BpLeftNav, BpSideRail
 from ..components.error_callout import BpErrorCallout
+from ..components.info_tip import with_tip
+from ..components.job_panel import job_progress_card
 
 
 def _label(text: str) -> rx.Component:
@@ -59,7 +61,7 @@ def _filter_bar() -> rx.Component:
     """
     return rx.flex(
         rx.flex(
-            _label("Status"),
+            with_tip(_label("Status"), "runs_status"),
             rx.select.root(
                 rx.select.trigger(
                     placeholder="All statuses",
@@ -88,7 +90,7 @@ def _filter_bar() -> rx.Component:
         ),
         direction="row",
         align="end",
-        gap="3",
+        gap="var(--space-3)",
         width="100%",
     )
 
@@ -112,10 +114,10 @@ def _table_header() -> rx.Component:
         rx.text("Loss", style=eyebrow),
         # Column widths: short id / time / model / dataset / status / dur / loss
         columns="80px 1.2fr 1.4fr 1.4fr 90px 80px 80px",
-        gap="3",
+        gap="var(--space-3)",
         width="100%",
-        padding_x="3",
-        padding_y="2",
+        padding_x="var(--space-3)",
+        padding_y="var(--space-2)",
         style={"border_bottom": "1px solid var(--bp-border)"},
     )
 
@@ -214,10 +216,10 @@ def _run_row(run: dict) -> rx.Component:
             },
         ),
         columns="80px 1.2fr 1.4fr 1.4fr 90px 80px 80px",
-        gap="3",
+        gap="var(--space-3)",
         width="100%",
-        padding_x="3",
-        padding_y="2",
+        padding_x="var(--space-3)",
+        padding_y="var(--space-2)",
         style={
             "border_bottom": "1px solid var(--bp-border)",
             "transition": "background 0.15s ease",
@@ -242,56 +244,68 @@ def _empty_state() -> rx.Component:
     model to see it here…" — confusingly wrong; runs DID exist, just none
     matching the filter.
     """
-    return rx.cond(
-        RunsState.status_filter != "",
-        # Filter is active — name THAT as the cause and offer a one-click
-        # reset rather than telling the operator to train a new model.
-        rx.flex(
-            rx.text(
-                "No runs match this filter.",
-                size="2",
-                style={"color": "var(--bp-text-2)"},
+    # ui-v2 P1 redesign pass 2: the empty state is a rounded card (the new
+    # page language), not naked text on the page background.
+    return rx.box(
+        rx.cond(
+            RunsState.status_filter != "",
+            # Filter is active — name THAT as the cause and offer a one-click
+            # reset rather than telling the operator to train a new model.
+            rx.flex(
+                rx.text(
+                    "No runs match this filter.",
+                    size="2",
+                    style={"color": "var(--bp-text-2)"},
+                ),
+                rx.text(
+                    "The status filter is hiding any runs in the other states. "
+                    "Reset the filter to see everything, or pick a different "
+                    "status from the dropdown above.",
+                    size="1",
+                    style={"color": "var(--bp-muted)"},
+                ),
+                rx.button(
+                    "Reset filter",
+                    on_click=lambda: RunsState.set_status_filter(""),
+                    variant="soft",
+                    color_scheme="teal",
+                    size="1",
+                    style={"border_radius": "var(--bp-r-pill)"},
+                    aria_label="Clear the run-history status filter",
+                ),
+                direction="column",
+                gap="var(--space-2)",
+                padding="var(--space-6)",
+                align="center",
+                width="100%",
             ),
-            rx.text(
-                "The status filter is hiding any runs in the other states. "
-                "Reset the filter to see everything, or pick a different "
-                "status from the dropdown above.",
-                size="1",
-                style={"color": "var(--bp-muted)"},
+            rx.flex(
+                rx.text(
+                    "No training runs recorded yet.",
+                    size="2",
+                    style={"color": "var(--bp-text-2)"},
+                ),
+                rx.text(
+                    "Start a run on the Single run or Multi-run page and it shows "
+                    "up here on its own. Runs from backprop train appear too when "
+                    "their --output is inside the UI output folder.",
+                    size="1",
+                    style={"color": "var(--bp-muted)", "font_size": "13px", "text_align": "center"},
+                ),
+                direction="column",
+                gap="var(--space-2)",
+                padding="var(--space-6)",
+                align="center",
+                width="100%",
             ),
-            rx.button(
-                "Reset filter",
-                on_click=lambda: RunsState.set_status_filter(""),
-                variant="soft",
-                color_scheme="teal",
-                size="1",
-                aria_label="Clear the run-history status filter",
-            ),
-            direction="column",
-            gap="2",
-            padding="6",
-            align="center",
-            width="100%",
         ),
-        rx.flex(
-            rx.text(
-                "No training runs recorded yet.",
-                size="2",
-                style={"color": "var(--bp-text-2)"},
-            ),
-            rx.text(
-                "Train a model to see it here. From the UI: open the Single run "
-                "or Multi-run tab and click Start. From the shell: run "
-                "`backprop train <model> <dataset.jsonl>` and refresh this page.",
-                size="1",
-                style={"color": "var(--bp-muted)"},
-            ),
-            direction="column",
-            gap="2",
-            padding="6",
-            align="center",
-            width="100%",
-        ),
+        width="100%",
+        style={
+            "background": "var(--bp-surface)",
+            "border": "1px solid var(--bp-border)",
+            "border_radius": "var(--bp-r-lg)",
+            "box_shadow": "var(--bp-shadow-card)",
+        },
     )
 
 
@@ -332,8 +346,110 @@ def _error_callout() -> rx.Component:
             style={"align_self": "flex-end"},
         ),
         direction="column",
-        gap="2",
+        gap="var(--space-2)",
         width="100%",
+    )
+
+
+def _storage_row() -> rx.Component:
+    """What the job folders use, and a clean-up that never removes a model."""
+    return rx.cond(
+        RunsState.storage_label != "",
+        rx.box(
+            rx.flex(
+                rx.flex(
+                    with_tip(
+                        rx.text(
+                            "Storage",
+                            style={"color": "var(--bp-text-2)", "font_size": "12px"},
+                        ),
+                        "runs_storage",
+                    ),
+                    rx.text(
+                        RunsState.storage_label,
+                        class_name="bp-num",
+                        style={"color": "var(--bp-text)", "font_size": "15px", "font_weight": "600"},
+                    ),
+                    direction="column",
+                    gap="2px",
+                ),
+                rx.text(
+                    rx.cond(
+                        RunsState.storage_removable_count > 0,
+                        RunsState.storage_removable_label,
+                        "Every folder holds a saved model. Delete a run from its own page.",
+                    ),
+                    size="1",
+                    style={"color": "var(--bp-muted)", "font_size": "13px", "flex": "1 1 200px"},
+                ),
+                rx.alert_dialog.root(
+                    rx.alert_dialog.trigger(
+                        rx.button(
+                            "Clean up",
+                            variant="outline",
+                            color_scheme="gray",
+                            size="2",
+                            disabled=(RunsState.storage_removable_count == 0)
+                            | TrainState.form_disabled,
+                            style={"border_radius": "var(--bp-r-pill)"},
+                        ),
+                    ),
+                    rx.alert_dialog.content(
+                        rx.alert_dialog.title("Remove job folders without a model?"),
+                        rx.alert_dialog.description(
+                            "This permanently removes the folders of failed, cancelled "
+                            "and measurement jobs: their logs and progress files. A run "
+                            "that saved a model is never removed here.",
+                        ),
+                        rx.text(
+                            RunsState.storage_removable_label,
+                            size="2",
+                            style={"color": "var(--bp-text-2)", "margin_top": "8px"},
+                        ),
+                        rx.flex(
+                            rx.alert_dialog.cancel(
+                                rx.button("Cancel", variant="soft", color_scheme="gray", size="2"),
+                            ),
+                            rx.alert_dialog.action(
+                                rx.button(
+                                    "Remove",
+                                    variant="solid",
+                                    color_scheme="red",
+                                    size="2",
+                                    on_click=RunsState.clean_up_storage,
+                                ),
+                            ),
+                            gap="var(--space-3)",
+                            justify="end",
+                            margin_top="var(--space-3)",
+                        ),
+                    ),
+                ),
+                align="center",
+                gap="var(--space-5)",
+                wrap="wrap",
+                width="100%",
+            ),
+            rx.cond(
+                RunsState.storage_result != "",
+                rx.text(
+                    RunsState.storage_result,
+                    size="1",
+                    role="status",
+                    style={"color": "var(--bp-text-2)", "font_size": "13px", "margin_top": "8px"},
+                ),
+                rx.fragment(),
+            ),
+            padding="14px 20px",
+            width="100%",
+            style={
+                "background": "var(--bp-surface)",
+                "border": "1px solid var(--bp-border)",
+                "border_radius": "var(--bp-r-lg)",
+                "box_shadow": "var(--bp-shadow-card)",
+            },
+        ),
+        rx.fragment(),
     )
 
 
@@ -350,18 +466,31 @@ def runs_page() -> rx.Component:
             BpLeftNav(active="runs"),
             rx.scroll_area(
                 rx.flex(
-                    rx.heading(
-                        "Run history",
-                        size="6",
-                        style={"color": "var(--bp-text)", "font_weight": "500"},
+                    rx.flex(
+                        with_tip(
+                            rx.heading(
+                                "Run history",
+                                size="7",
+                                style={
+                                    "color": "var(--bp-text)",
+                                    "font_weight": "600",
+                                    "letter_spacing": "-0.02em",
+                                },
+                            ),
+                            "page_runs",
+                        ),
+                        rx.text(
+                            "Every run you have made, newest first. Open one for its "
+                            "loss curve and log, and to export the model.",
+                            size="2",
+                            style={"color": "var(--bp-muted)"},
+                        ),
+                        direction="column",
+                        gap="var(--space-2)",
+                        width="100%",
                     ),
-                    rx.text(
-                        "Recent training runs from this output directory. "
-                        "Mirrors `backprop list-runs`. Refresh after a CLI "
-                        "training to pick up new entries.",
-                        size="2",
-                        style={"color": "var(--bp-muted)"},
-                    ),
+                    # ui-v2 P2: the live job (any kind) on top of the history.
+                    job_progress_card(),
                     _filter_bar(),
                     rx.cond(
                         RunsState.error != "",
@@ -385,9 +514,9 @@ def runs_page() -> rx.Component:
                                     style={"color": "var(--bp-muted)"},
                                 ),
                                 direction="row",
-                                gap="2",
+                                gap="var(--space-2)",
                                 align="center",
-                                padding="4",
+                                padding="var(--space-4)",
                             ),
                             role="status",
                             aria_live="polite",
@@ -424,22 +553,31 @@ def runs_page() -> rx.Component:
                             ),
                         ),
                     ),
+                    _storage_row(),
                     rx.cond(
                         RunsState.last_loaded_at != "",
                         rx.text(
-                            f"Loaded {RunsState.runs.length()} run(s) at "
-                            + RunsState.last_loaded_at,
+                            RunsState.runs_count_label
+                            + " · updated "
+                            + RunsState.last_loaded_label,
                             size="1",
                             style={"color": "var(--bp-muted-2)", "font_size": "10px"},
                         ),
                         rx.fragment(),
                     ),
                     direction="column",
-                    gap="4",
-                    padding="6",
-                    max_width="980px",
+                    gap="var(--space-6)",
+                    padding=rx.breakpoints(
+                        initial="var(--space-4)", md="var(--space-6)", xl="var(--space-7)"
+                    ),
+                    max_width="1320px",
+                    margin_x="auto",
                     width="100%",
-                    on_mount=RunsState.load_runs,
+                    on_mount=[
+                        RunsState.load_runs,
+                        TrainState.refresh_gpu,
+                        TrainState.attach_active_job,
+                    ],
                 ),
                 flex_grow="1",
                 style={"height": "100%"},

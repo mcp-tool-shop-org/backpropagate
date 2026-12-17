@@ -53,6 +53,8 @@ env_vars_catalog_grandfathered = [
     # and "CLI / runtime opt-outs" tables; consumed by ui_app/auth.py and
     # ui_security.py via env.get(...) not pydantic introspection.
     "BACKPROPAGATE_UI_AUTH",
+    "BACKPROPAGATE_UI_AUTH_USER",
+    "BACKPROPAGATE_UI_AUTH_VERIFIER",
     "BACKPROPAGATE_UI_CORS_EXTRA_ORIGINS",
     "BACKPROPAGATE_UI_HOST_BIND",
     "BACKPROPAGATE_UI_LAUNCH_TOKEN",
@@ -85,6 +87,10 @@ cli_flags_grandfathered = [
     "--push-to-hub",    # backprop push --push-to-hub
     "--repo",           # backprop push --repo
     "--resume",         # backprop train --resume (documented in prose, not the table)
+    # ui-v2 P1: hidden (argparse.SUPPRESS) internal contract between
+    # `backprop ui` and the training subprocess — never an operator surface,
+    # so it gets no handbook row. See backpropagate/job_events.py docstring.
+    "--ui-run-dir",     # backprop train --ui-run-dir (internal, hidden)
     "--set",            # backprop config --set (already in cli-reference.md table for config)
     "--status",         # backprop runs --status
     "--token",          # backprop push --token
@@ -119,44 +125,57 @@ AppState = [
 
 # TrainState — gpu_safety telemetry fields populated by the trainer event
 # stream but rendered through templated text the heuristic doesn't catch.
+# ui-v2 P1 fix round adds the series fields: they feed the ``loss_label`` /
+# ``loss_chart_data`` COMPUTED vars (server-side; the rendered JS references
+# the computed var name), so the substring scan can't trace them.
 TrainState = [
     "vram_used_gb",
     "vram_total_gb",
+    # consumed by the loss_label computed var (4-decimal display; pages bind
+    # train_state.loss_label, never the raw float)
+    "current_loss",
+    # consumed by the loss_chart_data computed var (recharts step/loss/ema rows)
+    "ema_history",
+    "step_history",
+    # consumed by the job_run_label computed var ("run 2 of 3", ui-v2 P2)
+    "job_runs",
+    # ui-v2 P3 inline VRAM estimate: read by the vram_est_label / _pct /
+    # _detail computed vars, which the page binds instead of the raw fields
+    "vram_est_total",
+    "vram_est_batch",
+    "vram_est_note",
+    # consumed by _finalize_job's stopped label (the GPU temperature stop)
+    "job_safety_reason",
+    # read by the vram_est_heading / vram_est_measured / vram_est_detail
+    # computed vars ("measured on this GPU" vs "estimate")
+    "vram_est_source",
+    # what the estimate is compared with and the batch before it was lowered:
+    # read by the vram_est_label / _pct / _detail computed vars
+    "vram_est_tier_batch",
+    "vram_est_budget",
+    "vram_est_against",
+    # the LoRA shape that follows the GPU (TrainState and MultiRunState): read
+    # by the lora_caption / lora_gb_* / lora_can_follow_gpu / vram_fix_label
+    # computed vars, which the LoRA card binds instead of the raw fields
+    "lora_follow_gpu",
+    "lora_recommended_fits",
+    "lora_shape_gb",
+    "lora_free_gb",
 ]
 
-# MultiRunState — every config field is mirrored from TrainState by
-# design (Reflex's metaclass requires direct declaration, see ui_state.py
-# comment block before `_apply_model`). The multi_run.py page does not
-# yet surface the full config form (Phase 3 Trainer hookup pending), so
-# these fields are populated by setters but read only by future UI.
-# v1.4 cleanup target: either wire the rest of the multi_run.py form or
-# trim the mirrored fields.
+# MultiRunState — fields declared for the form but read only by handlers
+# (ui-v2 P3 put every training field on the form; these remain).
 MultiRunState = [
-    "dataset_path",
-    "dataset_path_error",
-    "steps",
-    "steps_error",
-    "batch_size",
-    "batch_size_error",
-    "learning_rate",
-    "learning_rate_error",
-    "lora_r",
-    "lora_r_error",
-    "lora_alpha",
-    "lora_alpha_error",
-    "lora_dropout",
-    "lora_dropout_error",
-    "target_modules",
-    "target_modules_error",
+    # the LoRA shape that follows the GPU: read by the lora_caption /
+    # lora_gb_* / lora_can_follow_gpu computed vars the LoRA card binds
+    "lora_follow_gpu",
+    "lora_recommended_fits",
+    "lora_shape_gb",
+    "lora_free_gb",
     "replay_fraction",
     "replay_fraction_error",
     "current_run_index",
     "events",
-    # Stage C honesty floor (CLIUI-B-001): the page's live-run consumer (the
-    # training spinner reading run_state) was removed when the stub Start
-    # button became "coming soon". run_state is retained for the deferred
-    # UI-training hookup (CLIUI-B-002, V1_5_BRIEF feature pass), which re-adds
-    # the consumer and closes this loop.
     "run_state",
 ]
 
@@ -171,9 +190,22 @@ ExportState = [
 ]
 
 # DatasetState — upload_count incremented by the upload event handler;
-# read by templated text in the dataset page.
+# read by templated text in the dataset page. The statistics and the
+# clean-up counts reach the page through the computed vars stat_text /
+# skipped_note / cleanup_summary / can_save_copy / training_file_note,
+# which the heuristic does not follow.
 DatasetState = [
     "upload_count",
+    "avg_tokens",
+    "shortest_tokens",
+    "longest_tokens",
+    "skipped_lines",
+    "kept_count",
+    "removed_duplicate",
+    "removed_empty",
+    "removed_short",
+    "removed_long",
+    "prepared_count",
 ]
 
 # RunsState — output_dir_override populated by config-read on mount; read

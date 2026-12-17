@@ -19,6 +19,9 @@ A symptoms-first reverse index. If you already know the error code, jump to [Err
 2. Reduce `--max-seq-length` (most VRAM is spent on attention over sequence length).
 3. Pick a smaller model preset (Qwen 2.5 3B fits in ~8 GB).
 4. If you want OOM to be a hard failure (e.g. you're benchmarking), pass `Trainer(oom_recovery=False)` in the Python API.
+5. Check before you start: `backprop estimate-vram <model> --lora-r <r> --batch-size <n>` shows what a config needs, and `--calibrate` measures that model on your own GPU first (a minute or two), which makes the number exact for your card. In the web UI the same estimate sits next to **Start training**, with **Measure on this GPU**.
+
+**On Windows, running out of VRAM can look like a freeze instead of an error.** When a run needs slightly more than the card has, the NVIDIA driver can spill into shared system memory: training keeps going, very slowly, and the whole desktop stutters. If that happens, stop the run and lower the batch size. (`estimate-vram --calibrate` protects itself from this by capping its own GPU memory.)
 
 ## "HF Hub 401" / gated model / model not found
 
@@ -64,13 +67,36 @@ Or install Ollama from <https://ollama.com/download>. The default endpoint is `l
 
 **Symptom:** Training crashes during a save with `STATE_CHECKPOINT_INVALID` and a disk-full IOError underneath.
 
-**What Backpropagate does for you:** Checkpoints write atomically (write to `<path>.partial`, fsync, rename to `<path>`). If a write is interrupted, you get a stale `.partial` directory but the previous good checkpoint is intact.
+**What Backpropagate does for you:** a save writes into `<path>.partial` first. Since 1.8.2 it then moves only the files it wrote into `<path>`, one by one. Each file it replaces is moved aside into `<path>.backup/` first, and `<path>.backup.json` lists them. If the save stops partway, the next save into the same folder puts the previous files back before it starts, so you always have either the complete new save or the complete previous one. A save keeps everything else in the folder: `run_history.json`, the `checkpoint-N/` folders and your own files. It does remove model and tokenizer files that an earlier save left there and this one did not rewrite (for example an old LoRA adapter under merged weights), because transformers would otherwise load them instead of the new ones.
 
 **Fix:**
 
 1. Free space (delete old checkpoints in `./output/`).
 2. Remove any leftover `.partial` directories (they are safe to delete — they represent a half-written write that did not complete).
-3. Resume training from the previous good checkpoint.
+3. Leave `<path>.backup/` and `<path>.backup.json` alone: they hold your previous files, and the next save restores them. Delete them by hand only if a save says it cannot resolve them, after checking that `<path>` holds the files you expect.
+4. Resume training from the previous good checkpoint.
+
+## `backprop runs` shows no runs after training (1.8.1 and earlier)
+
+**Symptom:** `backprop runs` / `backprop list-runs` and the UI's Runs page say no training runs were recorded, although the run logged "Recorded run completed".
+
+**Why:** up to 1.8.1, saving the model replaced the whole `--output` folder, which also held `run_history.json` and the intermediate `checkpoint-N/` folders, so every `backprop train` deleted its own run history. Fixed in 1.8.2.
+
+**Fix:** upgrade to 1.8.2. Runs recorded before the upgrade can't be recovered; new runs are kept.
+
+## `UsageError: No API key configured` at the first training step, or `CONFIG_INVALID_SETTING` naming `report_to`
+
+**Symptom:** up to 1.8.1, training stopped at step 1 with wandb's `UsageError: No API key configured`. Since 1.8.2, asking for W&B by name stops the run before the model loads with `CONFIG_INVALID_SETTING`.
+
+**Why:** the `wandb` package is installed (the `[monitoring]` extra and the `[full]` bundles install it) but nobody ran `wandb login`. Since 1.8.2 the default `--report-to auto` skips W&B in that case and logs one line saying so; only an explicit `--report-to wandb` (or `report_to="wandb"` in Python) is an error.
+
+**Fix:** one of:
+
+```bash
+wandb login                                  # log to your W&B account
+WANDB_MODE=offline backprop train ...        # log locally, no account
+backprop train --report-to none ...          # no experiment tracking
+```
 
 ## "GPU temperature critical" pause
 
@@ -143,13 +169,23 @@ backprop ui --host 0.0.0.0 --auth user:pass
 **Fix (recommended when you don't actually need a public URL): SSH port-forwarding.**
 
 ```bash
-ssh -L 7860:localhost:7860 you@gpu-host
-# Then on your laptop: http://localhost:7860
+ssh -L 7862:localhost:7862 you@gpu-host
+# Then on your laptop, open the banner URL: http://127.0.0.1:7862/?token=...
 ```
 
 SSH already handles auth, encryption, and audit. The UI stays bound to `127.0.0.1` on the remote box; only your forwarded tunnel can reach it. No middleware required.
 
 **The old `BACKPROPAGATE_SECURITY__REQUIRE_AUTH_FOR_SHARE=false` flag from the Gradio era stays a no-op.** The refuse-to-start contract is enforced at both the CLI layer (`cli.py:cmd_ui`) and the app layer (`ui_app/app.py` + `rxconfig.py`), so `python -m reflex run` from the package directory also refuses unless the legitimate `backprop ui` bridge has set its bypass env var. Full chain in [the security page → Four-layer defense in depth](/backpropagate/handbook/security/#four-layer-defense-in-depth).
+
+## "The UI working directory is too deep" / path errors on the first `backprop ui` (Windows)
+
+Since 1.8.2, `backprop ui` builds the web frontend in a per-user folder, `%LOCALAPPDATA%\backpropagate\ui\<version>-<hash>`. The frontend's `node_modules` tree is deep, and Windows limits paths to 260 characters unless long paths are enabled. With a long user name, `backprop ui` warns before unpacking.
+
+**Fix:** point the UI at a short folder, for example `$env:BACKPROPAGATE_UI_WORKDIR = "C:\bp-ui"` in PowerShell (`set BACKPROPAGATE_UI_WORKDIR=C:\bp-ui` in cmd), or enable long paths (`LongPathsEnabled` in the registry, then sign out and in). See [env vars](/backpropagate/handbook/env-vars/).
+
+## "Permission denied" writing `.web` / `reflex.lock` in the install folder
+
+Before 1.8.2, `backprop ui` ran Reflex inside the installed package, so a read-only or root-owned install (a system-wide pip install, a Docker image, the Store package) failed. Upgrade to 1.8.2 or later: the UI now writes to a per-user folder.
 
 ## "What does the `Run ID:` line at startup mean?"
 
@@ -185,6 +221,7 @@ Every training run prints `run_started run_id=<uuid>` in the structured log enve
 
 ## See also
 
+- [Privacy](/backpropagate/handbook/privacy/): what the app stores, what it sends, and how to remove it.
 - [Error codes](/backpropagate/handbook/error-codes/) — full catalog of structured codes.
 - [Environment variables](/backpropagate/handbook/env-vars/) — every knob.
 - [Reporting bugs](/backpropagate/handbook/reference/#reporting-bugs) — what to include in an issue.

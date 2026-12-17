@@ -530,6 +530,25 @@ class MultiRunConfig:
     eval_metrics: list[str] | None = None      # None → loss-only gate (no task-metric conjunction)
     eval_references_path: str | None = None    # JSONL of {prompt, reference|references}; None → no task metrics
 
+    # ui-v2 P3 (CLI parity): per-session overrides forwarded to the inner
+    # ``Trainer`` (``backprop multi-run --lora-r / --lora-alpha / --lora-dropout
+    # / --batch-size / --target-modules / --no-4bit / --no-gradient-checkpointing
+    # / --run-name``). Every field defaults to ``None`` ⇒ the inner Trainer's own
+    # defaults (settings layer, auto batch size) apply and a default multi-run is
+    # byte-identical to before. They are real dataclass fields on purpose: the
+    # CLI's ``dataclasses.fields(MultiRunConfig)`` filter routes by field name,
+    # and a name missing here would be silently dropped.
+    lora_r: int | None = None
+    lora_alpha: int | None = None
+    lora_dropout: float | None = None
+    batch_size: int | str | None = None  # int, or "auto" (== None: let the Trainer pick)
+    target_modules: str | list[str] | None = None  # list of names or "all-linear"
+    load_in_4bit: bool | None = None  # False ⇒ unquantized 16-bit base for LoRA
+    gradient_checkpointing: bool | None = None  # False ⇒ checkpointing off (LoRA only)
+    # Tracker run name. Each run is reported as ``<run_name>-run<N>`` (1-based);
+    # None keeps the generated ``backprop-<run_id[:12]>-run-<NNN>``.
+    run_name: str | None = None
+
 
 # Backwards compatibility alias
 SpeedrunConfig = MultiRunConfig
@@ -636,6 +655,9 @@ class MultiRunTrainer:
         on_run_complete: Callable[[RunResult], None] | None = None,
         on_step: Callable[[int, int, float], None] | None = None,
         on_gpu_status: Callable[[GPUStatus], None] | None = None,
+        # ui-v2 P2: extra HF TrainerCallbacks installed on every run's inner
+        # SFTTrainer (the web UI's progress / stop-file callback).
+        extra_callbacks: list[Any] | None = None,
     ):
         """
         Initialize multi-run trainer.
@@ -669,6 +691,9 @@ class MultiRunTrainer:
             on_run_complete: Callback when run completes
             on_step: Callback on each step (run_idx, step, loss)
             on_gpu_status: Callback for GPU status updates
+            extra_callbacks: HF ``TrainerCallback`` instances installed on
+                every run's inner ``SFTTrainer`` alongside the abort and
+                on_step bridges (the web UI's progress / stop callback).
 
         Production features (Stage B / Stage C, May 2026):
             - run_id correlation token: minted once per run() call and
@@ -771,6 +796,7 @@ class MultiRunTrainer:
 
         # Callbacks
         self.on_run_start = on_run_start
+        self._extra_callbacks: list[Any] = list(extra_callbacks or [])
         self.on_run_complete = on_run_complete
         self.on_step = on_step
         self.on_gpu_status = on_gpu_status
@@ -1393,6 +1419,10 @@ class MultiRunTrainer:
                 # construction); mode='lora' (default) preserves byte-
                 # identical pre-Wave-6b multi-run behavior.
                 mode=self.config.mode,
+                # ui-v2 P3: only the overrides the operator actually set are
+                # forwarded (None fields are left out), so a default multi-run
+                # constructs the inner Trainer exactly as before.
+                **self._trainer_override_kwargs(),
             )
             self._trainer.load_model()
 
@@ -1707,6 +1737,30 @@ class MultiRunTrainer:
                 )
         return result
 
+    def _trainer_override_kwargs(self) -> dict[str, Any]:
+        """Inner-``Trainer`` kwargs for the ui-v2 P3 per-session overrides.
+
+        Only fields the operator set (non-None) are included; ``batch_size``
+        ``"auto"`` is the Trainer's own default so it is left out too.
+        """
+        cfg = self.config
+        kwargs: dict[str, Any] = {}
+        for name in (
+            "lora_r",
+            "lora_alpha",
+            "lora_dropout",
+            "target_modules",
+            "load_in_4bit",
+            "gradient_checkpointing",
+        ):
+            value = getattr(cfg, name, None)
+            if value is not None:
+                kwargs[name] = value
+        batch_size = getattr(cfg, "batch_size", None)
+        if batch_size is not None and batch_size != "auto":
+            kwargs["batch_size"] = batch_size
+        return kwargs
+
     def abort(self, reason: str = "User requested abort") -> None:
         """Request abort of current multi-run session.
 
@@ -1840,6 +1894,8 @@ class MultiRunTrainer:
         from .trainer import (
             _apply_train_on_responses_only,
             _build_sft_config,
+            _full_ft_needs_paged_optimizer,
+            _prefer_efficient_sdpa,
         )
 
         run_start = time.time()
@@ -1928,6 +1984,9 @@ class MultiRunTrainer:
             if (self._run_id and report_to_resolved != "none")
             else None
         )
+        # ui-v2 P3: --run-name NAME reports every run as ``NAME-run<N>``.
+        if getattr(self.config, "run_name", None) and report_to_resolved != "none":
+            run_name = f"{self.config.run_name}-run{run_idx}"
 
         # B-002: per-run OOM retry. We keep retrying with halved batch until
         # batch_size hits 1 (the floor). At the floor, _OOM_MAX_RETRIES_AT_MIN_BATCH
@@ -1980,7 +2039,23 @@ class MultiRunTrainer:
                 # ``self.mode`` instance attribute (mirrors the
                 # ``packing`` / ``optim`` threading pattern above).
                 mode=self._trainer.mode,
+                # ui-v2 P3: --no-gradient-checkpointing (None otherwise).
+                gradient_checkpointing=getattr(
+                    self._trainer, "_gradient_checkpointing_override", None
+                ),
+                full_ft_paged_optim=(
+                    _full_ft_needs_paged_optimizer(
+                        self._trainer._model,
+                        self._trainer.batch_size,
+                        self._trainer.max_seq_length,
+                    )
+                    if self._trainer.mode == "full"
+                    else None
+                ),
             )
+            # No flash-attention / xFormers: PyTorch's memory-efficient SDPA
+            # kernel (see the helper's docstring; same rule as single-run).
+            _prefer_efficient_sdpa(unsloth_loaded=bool(self._trainer.use_unsloth))
 
             # BACKEND-F-001: wire the abort callback into the inner
             # SFTTrainer so MultiRunTrainer.abort() interrupts mid-run
@@ -2000,7 +2075,7 @@ class MultiRunTrainer:
             _step_cb = _build_multi_run_step_callback(self, run_idx)
             _bridge_callbacks: list[Any] = [
                 cb for cb in (_abort_cb, _step_cb) if cb is not None
-            ]
+            ] + self._extra_callbacks
             sft_callbacks = _bridge_callbacks if _bridge_callbacks else None
 
             trainer = SFTTrainer(

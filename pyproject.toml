@@ -8,11 +8,11 @@ build-backend = "hatchling.build"
 
 [project]
 name = "backpropagate"
-version = "1.8.0"
+version = "1.10.0"
 description = "Production-ready headless LLM fine-tuning with smart defaults, Windows support, and modular architecture"
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors = [
     { name = "mcp-tool-shop", email = "64996768+mcp-tool-shop@users.noreply.github.com" }
 ]
@@ -34,7 +34,6 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -65,21 +64,23 @@ classifiers = [
 #     0.28, KTOConfig by 0.27.2; trainer.py passes a field only when the
 #     installed config declares it). Real ORPO/SimPO/KTO training passed on trl
 #     0.24.0, 0.27.2 and 1.13.0 (RTX 5090, 2026-09-23). The [unsloth] extra
-#     still holds unsloth installs at trl<=0.24.0, unsloth's own cap, restated
+#     still holds unsloth installs at trl<=1.15.0, unsloth's own cap, restated
 #     there; this wider range is for installs without it. `_TRL_SUPPORTED_SPEC`
 #     in trainer.py is this range, and a test keeps the two equal.
-#   - unsloth FLOOR `>=2026.6.8` + the four caps beside it in the [unsloth]
+#   - unsloth FLOOR `>=2026.11.4` + the four caps beside it in the [unsloth]
 #     extra: the same doctrine, run from the other end. Every current unsloth
-#     caps its own stack (2026.9.11: torch<2.13, transformers<=5.5.0,
-#     trl<=0.24.0, datasets<4.4.0), while releases up to 2026.3.5 cap nothing
+#     caps its own stack (2026.11.4: torch<2.15.0, transformers<=5.17.0,
+#     trl<=1.15.0, datasets<5.0.0 with 4.4.* excluded; moved from 2026.9.11's
+#     torch<2.13 / transformers<=5.5.0 / trl<=0.24.0 / datasets<4.4.0 on
+#     2026-11-12 to clear Trivy findings held by the old caps), while releases up to 2026.3.5 cap nothing
 #     on torch. Under the old `>=2024.1` floor a resolver satisfied a newer
 #     torch/transformers/trl by walking unsloth BACK past those caps instead
 #     of refusing. Measured 2026-09-23: pip's `.[dev,full]` install on every CI
 #     cell took unsloth 2025.11.1 + torch 2.14.0 + transformers 4.57.2 — a 4.x
 #     transformers under a 5.x lock, after backtracking 102 unsloth releases —
 #     and Dependabot re-locks walked unsloth back 3-12 months (#173, #194,
-#     #210, all closed). 2026.6.8 is the unsloth uv.lock pins and the GPU dev
-#     rig runs; below it a resolver now has to refuse.
+#     #210, all closed). 2026.11.4 is the floor since 2026-11-12 (was 2026.6.8);
+#     below it a resolver now has to refuse.
 #     The four caps RESTATE unsloth's own. pip otherwise commits to the newest
 #     torch/transformers/trl/datasets before it reads unsloth's metadata and
 #     then thrashes: with the floor alone it backtracked 41 unsloth releases and
@@ -91,36 +92,46 @@ dependencies = [
     "torch>=2.0.0,<3",
     "transformers>=4.46.0,<6",
     "datasets>=2.19.0",
+    # trl 1.15.0 is excluded: its SFT loss always runs a Triton-only fused
+    # LM-head kernel, so training stops on a CPU-only machine with
+    # "0 active drivers" (huggingface/trl#7659, fixed upstream by #7669,
+    # not yet released on 2026-10-14). Drop `!=1.15.0` once the floor
+    # passes it.
     # trl 1.1.0-1.5.x are excluded (#134): those wheels call `Path.read_text()`
     # with no encoding on their bundled chat-template .jinja files, which raises
     # UnicodeDecodeError under cp1252 on Windows (1.1.0: gptoss.jinja; 1.2.0+:
     # deepseekv3.jinja). Fixed upstream in trl 1.6.0 (`encoding="utf-8"`). Drop
     # the `!=` clauses once the floor passes 1.6. Keep `_TRL_SUPPORTED_SPEC` in
     # trainer.py equal to this specifier; a test holds them together.
-    "trl>=0.18.0,<2,!=1.1.*,!=1.2.*,!=1.3.*,!=1.4.*,!=1.5.*",
+    "trl>=0.18.0,<2,!=1.1.*,!=1.2.*,!=1.3.*,!=1.4.*,!=1.5.*,!=1.15.0",
     "peft>=0.13.0",
     "accelerate>=0.34.0",
     "bitsandbytes>=0.41.0",
     "tenacity>=8.0.0",
     "packaging>=21.0",  # Version parsing for security checks
-    "filelock>=3.0.0",  # Cross-platform advisory file locking for RunHistoryManager (BACKEND-F-012, v1.3 / Wave 6a). Transitive via huggingface_hub/datasets/torch/transformers but pinned explicitly so a future upstream drop never breaks the concurrent-write contract on run_history.json.
+    "filelock>=4.3.0",  # Cross-platform advisory file locking for RunHistoryManager (BACKEND-F-012, v1.3 / Wave 6a). >=4.3.0 fixes 30 filelock advisories (GHSA-22wc-j8c9-7gxg et al.). Transitive via huggingface_hub/datasets/torch/transformers but pinned explicitly so a future upstream drop never breaks the concurrent-write contract on run_history.json.
     "argcomplete>=3.0.0",  # BRIDGE-F-005: shell completion (bash/zsh/fish) — small pure-Python; activates only when the operator runs `eval "$(register-python-argcomplete backprop)"`.
+    "sentencepiece>=0.2.0",  # GGUF export: llama.cpp's converter imports it for every model family (Llama, Qwen, Mistral, SmolLM). It came in only through unsloth, so the Store build and a bare install could not export (measured 2026-10-04). ~1 MB, wheels for every supported platform.
 ]
 
 [project.optional-dependencies]
 # Individual feature groups - install only what you need
 unsloth = [
-    "unsloth>=2026.6.8",  # Unsloth for 2x faster training
+    "unsloth>=2026.11.4",  # Unsloth for 2x faster training
     # unsloth's own caps, restated so pip reads them before it commits to
     # newer versions. Floor + caps move together: CIDOCS-B-103 above.
-    "torch<2.13",
-    "transformers<=5.5.0",
-    "trl<=0.24.0",
-    "datasets<4.4.0",
+    # Mirrors unsloth 2026.11.4's requires_dist (PyPI, read 2026-11-12).
+    "torch<2.15.0",
+    "transformers!=4.53.0,!=4.54.0,!=4.55.0,!=4.55.1,!=4.57.0,!=4.57.4,!=4.57.5,!=5.0.0,!=5.1.0,<=5.17.0",
+    "trl!=0.19.0,<=1.15.0",
+    "datasets!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<5.0.0",
 ]
 ui = [
-    "reflex>=0.9.2",      # Reflex (Radix UI, FastAPI under the hood) - migrated from Gradio in v1.1.0
-                          # 0.9.2+ required: 0.8.x ships Pydantic V1 which crashes on Python 3.14
+    "reflex>=0.9.12,<0.10",  # Reflex (Radix UI, FastAPI under the hood) - migrated from Gradio in v1.1.0
+                          # 0.8.x ships Pydantic V1 which crashes on Python 3.14. >=0.9.12: ui_marker_warmup.py
+                          # replaces reflex's PRIVATE _install_frontend_packages and mirrors the 0.9.12 signature
+                          # (0.9.5 differs). <0.10 so a minor bump cannot move it unseen; the signature test
+                          # (tests/test_ui_marker_warmup.py) is the tripwire.
     "fastapi>=0.115",     # Reflex's backend (pinned by Reflex; explicit here for clarity)
 ]
 validation = [
@@ -242,7 +253,7 @@ include = [
 ]
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py311"
 line-length = 100
 
 [tool.ruff.lint]
@@ -285,7 +296,7 @@ ignore = [
 known-first-party = ["backpropagate"]
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true

@@ -40,8 +40,10 @@ import argparse
 import logging
 import os
 import re
+import secrets
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -221,6 +223,24 @@ def _positive_int(value: str) -> int:
     return n
 
 
+REPORT_TO_CHOICES = ("auto", "none", "wandb", "tensorboard", "mlflow")
+
+
+def _add_report_to_arg(parser: argparse.ArgumentParser) -> None:
+    """Add ``--report-to`` (experiment tracking) to a training subparser."""
+    parser.add_argument(
+        "--report-to",
+        choices=REPORT_TO_CHOICES,
+        default="auto",
+        help=(
+            "Experiment tracker (default: auto). auto uses every installed "
+            "tracker, and W&B only when it is logged in (`wandb login` or "
+            "WANDB_API_KEY) or WANDB_MODE is offline/disabled. none turns "
+            "tracking off. Naming wandb without credentials is an error."
+        ),
+    )
+
+
 def _auto_or_positive_int(value: str) -> "int | str":
     """argparse type for the ``train --batch-size`` flag.
 
@@ -362,6 +382,223 @@ def _unit_float(value: str) -> float:
     return n
 
 
+def _lora_dropout_float(value: str) -> float:
+    """argparse type for ``--lora-dropout``: a float with 0 <= x < 1."""
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(f"expected a float, got {value!r}")
+    if n != n or n < 0.0 or n >= 1.0:  # n != n: NaN
+        raise argparse.ArgumentTypeError(
+            f"must satisfy 0 <= dropout < 1, got {value!r} (typical: 0.0-0.1)"
+        )
+    return n
+
+
+GPU_MAX_TEMP_MIN_C = 50.0
+GPU_MAX_TEMP_MAX_C = 105.0
+
+
+def _gpu_max_temp_float(value: str) -> float:
+    """argparse type for ``--gpu-max-temp``: degrees C in [50, 105]."""
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(f"expected a temperature in C, got {value!r}")
+    if n != n or n < GPU_MAX_TEMP_MIN_C or n > GPU_MAX_TEMP_MAX_C:
+        raise argparse.ArgumentTypeError(
+            f"must be between {GPU_MAX_TEMP_MIN_C:g} and {GPU_MAX_TEMP_MAX_C:g} C, "
+            f"got {value!r} (a typical limit is 85)"
+        )
+    return n
+
+
+# One dot-separated module name: identifier-ish segments, e.g. ``q_proj`` or
+# ``model.layers.0.self_attn.q_proj`` (the first character must not be a digit).
+_TARGET_MODULE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)*$")
+
+
+def _parse_target_modules(value: str) -> "str | list[str]":
+    """Parse ``--target-modules``: ``all-linear`` or a comma-separated list.
+
+    Whitespace around entries is stripped. Empty entries (``q_proj,,v_proj``,
+    a trailing comma) and names that are not (dotted) identifiers are rejected
+    with the structured ``INPUT_VALIDATION_FAILED`` error. ``all-linear`` is
+    PEFT's wildcard and cannot be mixed with explicit names.
+
+    Returns:
+        The string ``"all-linear"``, or a de-duplicated list of module names.
+    """
+    text = (value or "").strip()
+    if not text:
+        raise UserInputError(
+            "--target-modules is empty.",
+            hint="Pass comma-separated module names (e.g. q_proj,v_proj) or all-linear.",
+            code="INPUT_VALIDATION_FAILED",
+        )
+    if text.lower() == "all-linear":
+        return "all-linear"
+    names = [part.strip() for part in text.split(",")]
+    if any(not name for name in names):
+        raise UserInputError(
+            f"--target-modules has an empty entry: {value!r}.",
+            hint="Remove the stray comma, e.g. --target-modules q_proj,v_proj.",
+            code="INPUT_VALIDATION_FAILED",
+        )
+    bad = [name for name in names if not _TARGET_MODULE_RE.match(name)]
+    if bad:
+        raise UserInputError(
+            f"--target-modules has invalid module name(s): {', '.join(map(repr, bad))}.",
+            hint=(
+                "Use identifiers such as q_proj, k_proj, v_proj, o_proj, gate_proj, "
+                "up_proj, down_proj (dots allowed for nested names), or all-linear."
+            ),
+            code="INPUT_VALIDATION_FAILED",
+        )
+    if any(name.lower() == "all-linear" for name in names):
+        raise UserInputError(
+            "--target-modules: all-linear cannot be combined with explicit module names.",
+            hint="Pass either all-linear on its own or a list of module names.",
+            code="INPUT_VALIDATION_FAILED",
+        )
+    return list(dict.fromkeys(names))
+
+
+def _add_p3_training_args(parser: argparse.ArgumentParser, *, multi: bool) -> None:
+    """Add the ui-v2 P3 per-run training knobs shared by ``train`` and ``multi-run``.
+
+    These exist so every field of the web UI's run form has a real CLI twin: the
+    UI launches ``python -m backpropagate train|multi-run ...`` and passes each
+    knob as a flag. All default to "not set" and are forwarded to the Trainer
+    only when given, so a command line without them is unchanged.
+    """
+    parser.add_argument(
+        "--lora-alpha",
+        type=_positive_int,
+        default=None,
+        metavar="INT",
+        help=(
+            "LoRA alpha (scaling). Must be > 0. Default: the settings value "
+            "(BACKPROPAGATE_LORA__LORA_ALPHA, 512). LoRA mode only."
+        ),
+    )
+    parser.add_argument(
+        "--lora-dropout",
+        type=_lora_dropout_float,
+        default=None,
+        metavar="FLOAT",
+        help=(
+            "LoRA dropout, 0 <= x < 1. Default: the settings value "
+            "(BACKPROPAGATE_LORA__LORA_DROPOUT, 0.05). LoRA mode only."
+        ),
+    )
+    parser.add_argument(
+        "--target-modules",
+        default=None,
+        metavar="TEXT",
+        help=(
+            "LoRA target modules for this run: comma-separated module names "
+            "(e.g. q_proj,v_proj) or the literal all-linear. Overrides the "
+            "settings value (and --lora-preset's modules) for this run only. "
+            "LoRA mode only."
+        ),
+    )
+    parser.add_argument(
+        "--no-4bit",
+        action="store_true",
+        help=(
+            "Load the base model unquantized (16-bit) for LoRA instead of 4-bit "
+            "QLoRA. Needs more VRAM. Ignored with --mode full (full fine-tuning "
+            "already loads unquantized)."
+        ),
+    )
+    parser.add_argument(
+        "--run-name",
+        default=None,
+        metavar="NAME",
+        help=(
+            (
+                "Experiment-tracker run name (W&B, MLflow, TensorBoard). Each run "
+                "is reported as NAME-run1, NAME-run2, ... Default: a generated "
+                "backprop-<run_id>-run-NNN."
+            )
+            if multi
+            else (
+                "Experiment-tracker run name (W&B, MLflow, TensorBoard). "
+                "Default: a generated backprop-<run_id>."
+            )
+        ),
+    )
+    parser.add_argument(
+        "--no-gradient-checkpointing",
+        action="store_true",
+        help=(
+            "Turn gradient checkpointing off (faster, uses more VRAM). Ignored "
+            "with --mode full, which always checkpoints (logs a warning)."
+        ),
+    )
+    parser.add_argument(
+        "--gpu-max-temp",
+        type=_gpu_max_temp_float,
+        default=None,
+        metavar="C",
+        help=(
+            "Stop the run cleanly (saving a checkpoint) when the GPU stays at or "
+            "above this temperature in C for 3 consecutive readings taken every "
+            "5 seconds. Range 50-105. Off by default"
+            + (
+                ". For multi-run it ends the whole session."
+                if multi
+                else "."
+            )
+        ),
+    )
+
+
+def _p3_trainer_overrides(args: argparse.Namespace) -> dict[str, Any]:
+    """Trainer kwargs for the ui-v2 P3 flags the operator actually set.
+
+    Unset flags are omitted entirely (never forwarded as ``None``), so the
+    Trainer's own defaults govern and a command line without them is
+    byte-identical to before.
+
+    Raises:
+        UserInputError: ``--target-modules`` is malformed.
+    """
+    out: dict[str, Any] = {}
+    if getattr(args, "lora_alpha", None) is not None:
+        out["lora_alpha"] = args.lora_alpha
+    if getattr(args, "lora_dropout", None) is not None:
+        out["lora_dropout"] = args.lora_dropout
+    if getattr(args, "target_modules", None) is not None:
+        out["target_modules"] = _parse_target_modules(args.target_modules)
+    if getattr(args, "no_4bit", False):
+        out["load_in_4bit"] = False
+    if getattr(args, "run_name", None):
+        out["run_name"] = args.run_name
+    if getattr(args, "no_gradient_checkpointing", False):
+        out["gradient_checkpointing"] = False
+    return out
+
+
+# MultiRunConfig decays the learning rate initial_lr (2e-4) -> final_lr (5e-5).
+# `backprop multi-run --lr X` sets initial_lr=X and final_lr=X * this ratio so
+# the decay keeps its default shape. A test pins it to the dataclass defaults.
+_MULTI_RUN_FINAL_LR_RATIO = 0.25
+
+
+def _make_gpu_temp_callback(
+    args: argparse.Namespace, on_trip: Callable[[str], None]
+) -> Any:
+    """The ``--gpu-max-temp`` stop callback, or None when the flag is unset."""
+    limit = getattr(args, "gpu_max_temp", None)
+    if limit is None:
+        return None
+    from .gpu_safety import build_gpu_temp_stop_callback
+
+    return build_gpu_temp_stop_callback(float(limit), on_trip=on_trip)
+
+
 # BRIDGE-B-005 (Stage C humanization): tighten --auth parsing so a malformed
 # value fails on the argparse side with a humanized error that names the
 # offending character class. Pre-fix the only validation was downstream in
@@ -393,14 +630,14 @@ def _auth_credential(value: str) -> str:
     if not isinstance(value, str) or not value:
         raise argparse.ArgumentTypeError(
             "--auth requires user:pass (both non-empty). Got an empty value. "
-            "Use `BACKPROPAGATE_UI_AUTH=user:pass` env var to avoid shell "
+            "Use `--auth-file <path>` to keep the password out of shell "
             "history."
         )
 
     if ":" not in value:
         raise argparse.ArgumentTypeError(
             "--auth requires user:pass — no colon separator found. "
-            "Use `BACKPROPAGATE_UI_AUTH=user:pass` env var to avoid shell "
+            "Use `--auth-file <path>` to keep the password out of shell "
             "history."
         )
 
@@ -410,7 +647,7 @@ def _auth_credential(value: str) -> str:
         raise argparse.ArgumentTypeError(
             "--auth requires user:pass (both non-empty). Got: empty username "
             "(format was ':<pass>'). "
-            "Use `BACKPROPAGATE_UI_AUTH=user:pass` env var to avoid shell "
+            "Use `--auth-file <path>` to keep the password out of shell "
             "history."
         )
 
@@ -418,7 +655,7 @@ def _auth_credential(value: str) -> str:
         raise argparse.ArgumentTypeError(
             "--auth requires user:pass (both non-empty). Got: empty password "
             "(format was '<user>:'). "
-            "Use `BACKPROPAGATE_UI_AUTH=user:pass` env var to avoid shell "
+            "Use `--auth-file <path>` to keep the password out of shell "
             "history."
         )
 
@@ -469,6 +706,8 @@ def _auth_credential(value: str) -> str:
 #   "Authorization: Bearer xyz"      → "Authorization: Bearer <REDACTED>"
 #   "api_key=EXAMPLE-NOT-A-REAL-KEY"   → "api_key=<REDACTED>"
 #   "password=hunter2!@#secret_key"  → "password=<REDACTED>"
+from datetime import UTC
+
 from .logging_config import (  # noqa: E402
     SECRET_PATTERNS as _SECRET_PATTERNS,  # noqa: F401 — re-export for tests/back-compat
 )
@@ -665,6 +904,160 @@ class ProgressBar:
 # COMMAND: train
 # =============================================================================
 
+def _ui_job_update(run_dir: str | None, **fields: object) -> None:
+    """Merge ``fields`` into ``<run_dir>/job.json`` (ui-v2 P1 job record).
+
+    Best-effort: writes are atomic (tmp + replace) and never raise — a UI
+    bookkeeping failure must not change the CLI's exit code. The parent
+    (``ui_jobs.JobManager``) writes the spawn half; this writes the
+    completion half (run_id / output_path / status / exit_code).
+    """
+    if not run_dir:
+        return
+    import json as _json
+    import os as _os
+    import time as _time
+    from pathlib import Path as _Path
+
+    job_path = _Path(run_dir) / "job.json"
+    try:
+        existing: dict = {}
+        if job_path.exists():
+            loaded = _json.loads(job_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
+        existing.update(fields)
+        existing["updated_at"] = _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime())
+        tmp = job_path.with_suffix(".tmp")
+        tmp.write_text(_json.dumps(existing, indent=2), encoding="utf-8")
+        _os.replace(tmp, job_path)
+    except Exception as exc:  # noqa: BLE001 — UI bookkeeping must never fail the CLI
+        logger.debug("_ui_job_update failed: %r", exc)
+
+
+def _ui_error_note(writer: object, exc: BaseException, run_dir: str | None = None) -> None:
+    """Write the ui-v2 error event + job.json failure record (no-op unused).
+
+    Pulls the stable ``code``/``suggestion`` off BackpropagateError when the
+    exception is structured; plain exceptions fall back to RUNTIME_ERROR.
+    """
+    if writer is None:
+        return
+    code = getattr(exc, "code", None) or "RUNTIME_ERROR"
+    hint = getattr(exc, "suggestion", None)
+    try:
+        writer.error(code=str(code), message=str(exc)[:500], hint=hint)  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001  # nosec B110 — writer already logs internally
+        pass
+    if run_dir:
+        _ui_job_update(run_dir, status="failed", error_code=str(code))
+
+
+class _UiJob:
+    """State shared between :func:`_run_as_ui_job` and a command body that
+    the web UI started (ui-v2 P2: multi-run, export)."""
+
+    def __init__(self, run_dir: str) -> None:
+        from .job_events import JobEventWriter
+
+        self.run_dir = run_dir
+        self.writer = JobEventWriter(run_dir)
+        self.callback: Any = None  # UiFileEventCallback, when the body trains
+        self.output_path: str | None = None
+        self.steps_done: int = 0
+        # Set by the --gpu-max-temp callback's on_trip; makes the terminal
+        # ``done`` event ``stopped`` with this ``reason``.
+        self.safety_reason: str | None = None
+
+
+_UI_ERROR_CODE_RE = re.compile(r"\[([A-Z][A-Z0-9]*_[A-Z0-9_]+)\]")
+
+
+def _ui_failure_from_log(run_dir: str, exit_code: int) -> tuple[str, str]:
+    """(code, message) for a UI job that returned a failure exit code.
+
+    The command printed its structured error (``[CODE] message``) to stdout,
+    which the job runner sends to ``<run_dir>/output.log``. Read it back
+    rather than threading a writer through every early ``return`` in the
+    command, so the UI shows the same code the terminal would.
+    """
+    fallback = "INPUT_INVALID" if exit_code == EXIT_USER_ERROR else "RUNTIME_ERROR"
+    try:
+        log_path = Path(run_dir) / "output.log"
+        with open(log_path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - 65536))
+            tail = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return fallback, f"Failed with exit code {exit_code}."
+    lines = [ln.strip() for ln in tail.splitlines() if ln.strip()]
+    for line in reversed(lines):
+        match = _UI_ERROR_CODE_RE.search(line)
+        if match:
+            return match.group(1), line[:500]
+    for line in reversed(lines):
+        if "error" in line.lower() or "failed" in line.lower():
+            return fallback, line[:500]
+    return fallback, f"Failed with exit code {exit_code}."
+
+
+def _run_as_ui_job(
+    args: argparse.Namespace,
+    body: Callable[[argparse.Namespace], int],
+    first_phase: str,
+) -> int:
+    """Run a command body, mirroring its outcome into the UI job files.
+
+    Without ``--ui-run-dir`` this is just ``body(args)``. With it, the body
+    sees ``args._ui_job`` (a :class:`_UiJob`), and this records the first
+    phase, then exactly one terminal event: ``done`` (status ``done`` or
+    ``stopped``) or ``error`` (code read back from the command's own output).
+    """
+    run_dir = getattr(args, "ui_run_dir", None)
+    if not run_dir:
+        return body(args)
+    from .job_events import read_stop_request
+
+    job = _UiJob(str(run_dir))
+    args._ui_job = job
+    job.writer.phase(first_phase)
+    try:
+        rc = body(args)
+    except BaseException as exc:
+        _ui_error_note(job.writer, exc, job.run_dir)
+        raise
+    if job.callback is not None:
+        job.steps_done = int(getattr(job.callback, "last_step", None) or 0)
+    stopped = read_stop_request(job.run_dir)
+    if rc in (EXIT_OK, EXIT_PARTIAL_SUCCESS, EXIT_INTERRUPTED):
+        reason = job.safety_reason
+        status = (
+            "stopped" if (stopped or rc == EXIT_INTERRUPTED or reason) else "done"
+        )
+        job.writer.phase("done")
+        done_extra: dict[str, Any] = {"reason": reason} if reason else {}
+        job.writer.done(
+            status=status,
+            steps_done=job.steps_done,
+            output_path=job.output_path,
+            **done_extra,
+        )
+        extra_job_fields: dict[str, Any] = {"stop_reason": reason} if reason else {}
+        _ui_job_update(
+            job.run_dir,
+            status=status,
+            exit_code=rc,
+            output_path=job.output_path or "",
+            **extra_job_fields,
+        )
+    else:
+        code, message = _ui_failure_from_log(job.run_dir, rc)
+        job.writer.error(code=code, message=message)
+        _ui_job_update(job.run_dir, status="failed", error_code=code, exit_code=rc)
+    return rc
+
+
 def cmd_train(args: argparse.Namespace) -> int:
     """
     Execute the train command.
@@ -729,6 +1122,20 @@ def cmd_train(args: argparse.Namespace) -> int:
         _print_info(f"Samples: {args.samples}")
 
     try:
+        # ui-v2 P1: when spawned by the web UI (hidden ``--ui-run-dir``),
+        # mirror progress into <run_dir>/events.jsonl and watch control.json
+        # for cooperative stop requests. The file contract lives in
+        # backpropagate/job_events.py; the parent side is ui_jobs.py.
+        ui_run_dir = getattr(args, "ui_run_dir", None)
+        ui_writer = None
+        ui_callback = None
+        if ui_run_dir:
+            from .job_events import JobEventWriter, UiFileEventCallback
+
+            ui_writer = JobEventWriter(ui_run_dir)
+            ui_writer.phase("loading")
+            ui_callback = UiFileEventCallback(ui_run_dir, writer=ui_writer)
+
         # C-CLI-002 progress feedback: phase banner before the model load so a
         # 30-300s silence doesn't read like the tool is wedged. transformers /
         # datasets already emit tqdm progress to stderr during from_pretrained,
@@ -779,7 +1186,7 @@ def cmd_train(args: argparse.Namespace) -> int:
             # --no-packing is the opt-out; default = packing ON.
             "packing": not bool(getattr(args, "no_packing", False)),
             "init_lora_weights": getattr(args, "init_lora_weights", "default"),
-            "lora_preset": getattr(args, "lora_preset", "quality"),
+            "lora_preset": getattr(args, "lora_preset", "auto"),
             "optim": getattr(args, "optim", "auto"),
             # BRIDGE Wave 6b cross-domain (v1.4): --mode threads to
             # Trainer(mode=...). The introspection filter below drops the
@@ -847,7 +1254,17 @@ def cmd_train(args: argparse.Namespace) -> int:
             # raises CONFIG_INVALID_SETTING from the Trainer guard. Dropped
             # silently on a pre-T3.1 Trainer build.
             "backend": getattr(args, "backend", "auto"),
+            # --report-to threads to Trainer(report_to=...). "auto" (the
+            # default) is the Trainer's own default, so a run without the flag
+            # is unchanged; "none" is the CLI's only way to turn tracking off.
+            "report_to": getattr(args, "report_to", "auto"),
         }
+        # ui-v2 P3: the per-run knobs the web form passes (--lora-alpha,
+        # --lora-dropout, --target-modules, --no-4bit, --run-name,
+        # --no-gradient-checkpointing). Only the ones the operator set are
+        # present, so a plain `backprop train` is unchanged. They go through the
+        # same introspection filter below as every other Trainer kwarg.
+        wave6b_candidate_kwargs.update(_p3_trainer_overrides(args))
         # v1.6 C4: the SimPO/KTO hyperparameter flags default to None on the
         # argparse side ("operator did not set it"). Drop the unset ones so the
         # config's own field defaults govern rather than forwarding None (which
@@ -908,18 +1325,81 @@ def cmd_train(args: argparse.Namespace) -> int:
         print()  # Blank line before progress
 
         # Train
-        result = trainer.train(
-            dataset=args.data,
-            steps=args.steps,
-            samples=args.samples,
-            callback=callback,
-            resume_from=resume_hint,
-        )
+        train_kwargs: dict[str, Any] = {
+            "dataset": args.data,
+            "steps": args.steps,
+            "samples": args.samples,
+            "callback": callback,
+            "resume_from": resume_hint,
+        }
+        # ui-v2 P1: only pass the kwarg when the UI spawned us — keeps mocked
+        # Trainer doubles (which predate the extra_callbacks param) green.
+        extra_callbacks: list[Any] = [ui_callback] if ui_callback is not None else []
+
+        # --gpu-max-temp: cooperative stop (same path as a UI Stop) when the GPU
+        # stays too hot. A UI job also gets a `safety` event; the terminal `done`
+        # event then reports status="stopped" + the same reason.
+        safety_reason: list[str] = []
+
+        def _on_temp_trip(reason: str) -> None:
+            safety_reason.append(reason)
+            if ui_writer is not None:
+                ui_writer.safety(reason)
+            print()
+            _print_warning(f"GPU temperature limit reached: {reason}. Saving and stopping.")
+
+        temp_callback = _make_gpu_temp_callback(args, _on_temp_trip)
+        if temp_callback is not None:
+            extra_callbacks.append(temp_callback)
+        if extra_callbacks:
+            train_kwargs["extra_callbacks"] = extra_callbacks
+        result = trainer.train(**train_kwargs)
 
         progress.finish()
 
         # Save
+        if ui_writer is not None:
+            ui_writer.phase("saving")
         save_path = trainer.save(args.output)
+
+        if ui_writer is not None:
+            saved_dir = save_path[0] if isinstance(save_path, (list, tuple)) else save_path
+            # A run that ended because the operator asked for a cooperative
+            # stop reports "stopped", not "done" — the status is the
+            # difference between "finished early on request" and "completed".
+            from .job_events import read_stop_request
+
+            # A --gpu-max-temp trip is also a "stopped" run; its text rides on
+            # the terminal event as ``reason``.
+            trip_reason = safety_reason[0] if safety_reason else None
+            final_status = (
+                "stopped"
+                if trip_reason or (ui_run_dir and read_stop_request(str(ui_run_dir)))
+                else "done"
+            )
+            done_extra: dict[str, Any] = {"reason": trip_reason} if trip_reason else {}
+            ui_writer.done(
+                status=final_status,
+                # The step actually reached — NOT the requested total. The
+                # callback observes every step boundary (on_step_end), so a
+                # cooperative stop at 26/400 reports 26.
+                steps_done=(
+                    int(ui_callback.last_step)
+                    if ui_callback is not None and ui_callback.last_step
+                    else int(getattr(result, "steps", 0) or 0)
+                ),
+                output_path=str(saved_dir),
+                **done_extra,
+            )
+            job_extra: dict[str, Any] = {"stop_reason": trip_reason} if trip_reason else {}
+            _ui_job_update(
+                ui_run_dir,
+                run_id=str(getattr(result, "run_id", None) or cli_run_id_full),
+                output_path=str(saved_dir),
+                status=final_status,
+                exit_code=EXIT_OK,
+                **job_extra,
+            )
 
         print()
         _print_success("Training complete!")
@@ -937,8 +1417,20 @@ def cmd_train(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         print()
         _print_warning("Training interrupted by user")
+        if ui_writer is not None:
+            # The cooperative stop path ends here: the callback flipped
+            # should_training_stop, HF unwound the loop, and cmd_train's
+            # generic Ctrl+C handling does the rest.
+            ui_writer.done(
+                status="stopped",
+                steps_done=(
+                    int(ui_callback.last_step) if ui_callback is not None else 0
+                ),
+            )
+            _ui_job_update(ui_run_dir, status="stopped", exit_code=EXIT_INTERRUPTED)
         return EXIT_INTERRUPTED
     except UserInputError as e:
+        _ui_error_note(ui_writer, e, ui_run_dir)
         _print_structured_error(e)
         if e.suggestion:
             _print_info(f"Suggestion: {e.suggestion}")
@@ -948,6 +1440,7 @@ def cmd_train(args: argparse.Namespace) -> int:
     except DatasetError as e:
         # DatasetError covers user-supplied dataset issues (missing file,
         # parse failure, validation) — user-actionable.
+        _ui_error_note(ui_writer, e, ui_run_dir)
         _print_structured_error(e, prefix="Dataset error: ")
         if e.suggestion:
             _print_info(f"Suggestion: {e.suggestion}")
@@ -957,6 +1450,7 @@ def cmd_train(args: argparse.Namespace) -> int:
     except TrainingError as e:
         # TrainingError covers model load failures, training aborts, checkpoint
         # IO — runtime-level problems the user generally cannot pre-validate.
+        _ui_error_note(ui_writer, e, ui_run_dir)
         _print_structured_error(e, prefix="Training error: ")
         if e.suggestion:
             _print_info(f"Suggestion: {e.suggestion}")
@@ -971,6 +1465,7 @@ def cmd_train(args: argparse.Namespace) -> int:
     except BackpropagateError as e:
         # Default for any other structured BackpropagateError subclass —
         # treat as runtime error unless it is explicitly user-actionable.
+        _ui_error_note(ui_writer, e, ui_run_dir)
         _print_structured_error(e)
         if e.suggestion:
             _print_info(f"Suggestion: {e.suggestion}")
@@ -978,6 +1473,7 @@ def cmd_train(args: argparse.Namespace) -> int:
             logger.exception("Error details")
         return EXIT_RUNTIME_ERROR
     except Exception as e:
+        _ui_error_note(ui_writer, e, ui_run_dir)
         # Unexpected — re-raise under --verbose so users can see the full
         # traceback; otherwise emit a redacted single-line message and exit
         # with the runtime-error code.
@@ -996,6 +1492,16 @@ def cmd_train(args: argparse.Namespace) -> int:
 # =============================================================================
 
 def cmd_multi_run(args: argparse.Namespace) -> int:
+    """Execute the multi-run command (see :func:`_cmd_multi_run_body`).
+
+    When the web UI started it (hidden ``--ui-run-dir``), progress, the
+    run-by-run marker, cooperative stop and the outcome are mirrored into
+    the job's files (ui-v2 P2).
+    """
+    return _run_as_ui_job(args, _cmd_multi_run_body, "loading")
+
+
+def _cmd_multi_run_body(args: argparse.Namespace) -> int:
     """
     Execute the multi-run command.
 
@@ -1146,7 +1652,7 @@ def cmd_multi_run(args: argparse.Namespace) -> int:
             "use_dora": bool(getattr(args, "use_dora", False)),
             "packing": not bool(getattr(args, "no_packing", False)),
             "init_lora_weights": getattr(args, "init_lora_weights", "default"),
-            "lora_preset": getattr(args, "lora_preset", "quality"),
+            "lora_preset": getattr(args, "lora_preset", "auto"),
             "optim": getattr(args, "optim", "auto"),
             # BRIDGE Wave 6b cross-domain (v1.4): --mode threads to
             # MultiRunConfig OR MultiRunTrainer (whichever the installed
@@ -1183,7 +1689,30 @@ def cmd_multi_run(args: argparse.Namespace) -> int:
             "eval_gate": bool(getattr(args, "eval_gate", False)),
             "eval_max_regression": getattr(args, "eval_max_regression", 0.0),
             "eval_heldout_path": getattr(args, "eval_heldout", None),
+            # --report-to is a MultiRunTrainer kwarg (forwarded to the inner
+            # Trainer), so the inspect filter routes it to the trainer side.
+            "report_to": getattr(args, "report_to", "auto"),
         }
+        # ui-v2 P3: the per-session knobs the web form passes. MultiRunConfig
+        # declares every one of these as a real dataclass field (lora_r,
+        # lora_alpha, lora_dropout, batch_size, target_modules, load_in_4bit,
+        # gradient_checkpointing, run_name, initial_lr, final_lr), so the
+        # dataclasses.fields() filter below routes them to the config instead of
+        # dropping them. Unset flags are omitted, so a plain `backprop multi-run`
+        # is unchanged.
+        wave6b_candidate_kwargs.update(_p3_trainer_overrides(args))
+        if getattr(args, "lora_r", None) is not None:
+            wave6b_candidate_kwargs["lora_r"] = args.lora_r
+        _mr_batch = getattr(args, "batch_size", None)
+        if _mr_batch is not None and _mr_batch != "auto":
+            wave6b_candidate_kwargs["batch_size"] = _mr_batch
+        _mr_lr = getattr(args, "lr", None)
+        if _mr_lr is not None:
+            # --lr is the STARTING learning rate; the sweep still decays it
+            # (linear by default). Keep the default 2e-4 -> 5e-5 decay ratio so
+            # the schedule shape is unchanged instead of pinning the end at 5e-5.
+            wave6b_candidate_kwargs["initial_lr"] = float(_mr_lr)
+            wave6b_candidate_kwargs["final_lr"] = float(_mr_lr) * _MULTI_RUN_FINAL_LR_RATIO
         # v1.6 C4: drop the SimPO/KTO hyperparameter keys when unset (None) so
         # the config field defaults govern instead of clobbering them with None
         # (mirrors cmd_train's _optional_none_keys filter).
@@ -1219,16 +1748,74 @@ def cmd_multi_run(args: argparse.Namespace) -> int:
         def on_run_complete(run_result: RunResult) -> None:
             _print_success(f"Run {run_result.run_index + 1} complete: loss={run_result.final_loss:.4f}")
 
+        # ui-v2 P2: started from the web UI -> one progress bar for the whole
+        # session (runs x steps), a "run N of M" marker per run, and Stop
+        # ends the session after the current run unwinds (abort keeps the
+        # checkpoints already merged).
+        ui_job = getattr(args, "_ui_job", None)
+        ui_trainer_kwargs: dict[str, Any] = {}
+        if ui_job is not None:
+            from .job_events import UiFileEventCallback
+
+            ui_job.callback = UiFileEventCallback(
+                ui_job.run_dir,
+                writer=ui_job.writer,
+                total_steps=int(args.runs) * int(args.steps),
+            )
+
+            def _ui_on_run_start(run_idx: int) -> None:
+                ui_job.callback.step_offset = (int(run_idx) - 1) * int(args.steps)
+                ui_job.writer.run_marker(run_idx, int(args.runs))
+
+            ui_trainer_kwargs = {
+                "extra_callbacks": [ui_job.callback],
+                "on_run_start": _ui_on_run_start,
+            }
+
+        # --gpu-max-temp: the temperature callback rides on EVERY run's inner
+        # SFTTrainer (extra_callbacks). A trip saves the current run and ends the
+        # whole session by calling trainer.abort — the same hook a UI Stop uses.
+        # The trainer does not exist yet when the callback is built, hence the
+        # holder.
+        trainer_holder: list[Any] = []
+        trip_reasons: list[str] = []
+
+        def _on_temp_trip(reason: str) -> None:
+            trip_reasons.append(reason)
+            if ui_job is not None:
+                ui_job.safety_reason = reason
+                ui_job.writer.safety(reason)
+            print()
+            _print_warning(
+                f"GPU temperature limit reached: {reason}. "
+                "Saving and ending the session."
+            )
+            if trainer_holder:
+                trainer_holder[0].abort(reason)
+
+        temp_callback = _make_gpu_temp_callback(args, _on_temp_trip)
+        if temp_callback is not None:
+            ui_trainer_kwargs["extra_callbacks"] = [
+                *ui_trainer_kwargs.get("extra_callbacks", []),
+                temp_callback,
+            ]
+
         trainer = MultiRunTrainer(
             model=args.model,
             config=config,
             on_run_complete=on_run_complete,
             resume_from=getattr(args, "resume", None),  # F-002
             **wave6b_trainer_kwargs,
+            **ui_trainer_kwargs,
         )
+        trainer_holder.append(trainer)
+        if ui_job is not None:
+            ui_job.callback.on_stop = trainer.abort
 
         print()
         result = trainer.run(args.data)
+        if ui_job is not None:
+            ui_job.output_path = str(result.final_checkpoint_path or args.output)
 
         print()
         _print_success("Multi-run training complete!")
@@ -1453,6 +2040,16 @@ def _warn_env_token_calibration() -> None:
 # =============================================================================
 
 def cmd_export(args: argparse.Namespace) -> int:
+    """Execute the export command (see :func:`_cmd_export_body`).
+
+    When the web UI started it (hidden ``--ui-run-dir``), the phase and the
+    outcome (output path, or the structured error code) are mirrored into
+    the job's files (ui-v2 P2).
+    """
+    return _run_as_ui_job(args, _cmd_export_body, "exporting")
+
+
+def _cmd_export_body(args: argparse.Namespace) -> int:
     """
     Execute the export command.
 
@@ -1792,6 +2389,9 @@ def cmd_export(args: argparse.Namespace) -> int:
 
         _print_success("Export complete!")
         _print_kv("Path", str(result.path))
+        ui_job = getattr(args, "_ui_job", None)
+        if ui_job is not None:
+            ui_job.output_path = str(result.path)
         _print_kv("Size", f"{result.size_mb:.1f} MB")
         _print_kv("Time", f"{result.export_time_seconds:.1f}s")
 
@@ -1817,6 +2417,8 @@ def cmd_export(args: argparse.Namespace) -> int:
             # spinning disks). Pre-fix the operator saw a single info line
             # then 1-2 minutes of silence — same wedged-tool-vs-working-tool
             # ambiguity that C-CLI-002 closed for the model-load phase.
+            if getattr(args, "_ui_job", None) is not None:
+                args._ui_job.writer.phase("registering")
             _print_info(
                 f"==> Registering with Ollama as '{ollama_name}' "
                 "(blob copy + index; ~15s for 3B, 30s-2min for 7B)..."
@@ -1824,10 +2426,12 @@ def cmd_export(args: argparse.Namespace) -> int:
 
             deferred = getattr(result, "deferred_quantization", None)
             if isinstance(deferred, str) and deferred:
-                _print_info(f"==> Ollama will quantize the f16 GGUF to {deferred}.")
+                _print_info(f"==> Asking Ollama to quantize the f16 GGUF to {deferred}.")
             else:
                 deferred = None
-            if register_with_ollama(result.path, ollama_name, quantize=deferred):
+            if register_with_ollama(
+                result.path, ollama_name, quantize=deferred, on_fallback=_print_warning
+            ):
                 _print_success(f"Registered with Ollama: {ollama_name}")
                 _print_info(f"Run with: ollama run {ollama_name}")
             else:
@@ -2127,6 +2731,24 @@ def _enumerate_env_vars() -> list[dict[str, str]]:
             "0",
             "bool",
             "Opt in to Unsloth installing system packages (winget / apt / brew: CMake, compilers, OpenSSL) and building llama.cpp for its GGUF export. Off by default: importing backpropagate sets UNSLOTH_AUTO_INSTALL=0 unless this is '1' / 'true' / 'yes' / 'on'. With it off and no llama.cpp built under ~/.unsloth, GGUF export uses backpropagate's llama.cpp fallback.",
+        ),
+        (
+            "BACKPROPAGATE_UI_WORKDIR",
+            "",
+            "path",
+            "Override the Reflex UI working directory entirely: the value is used verbatim (no <version>-<hash> suffix, no stale-sibling pruning). Unset by default: since v1.8.2 the UI runs from %LOCALAPPDATA%/backpropagate/ui/<version>-<hash> on Windows or $XDG_CACHE_HOME/backpropagate/ui/<version>-<hash> elsewhere, so read-only install locations (Store MSIX) work. Tests and sandboxed launchers set this.",
+        ),
+        (
+            "BACKPROPAGATE_VRAM_CALIBRATION",
+            "",
+            "path",
+            "Where `backprop estimate-vram --calibrate` stores its measurements. Unset by default: ~/.backpropagate/vram-calibration.json. One entry per GPU, model, mode and library versions.",
+        ),
+        (
+            "BACKPROPAGATE_UI_PAYLOAD_DIR",
+            "",
+            "path",
+            "Relocate the bundled offline UI frontend payload (ui_frontend_payload/, shipped by the Store package). Testing/packaging knob: when unset the payload is looked up next to the installed package. Pip installs carry no payload; this stays unset there.",
         ),
         # full_ft_offload engine knobs (backpropagate/offload_engine.py).
         (
@@ -2523,18 +3145,22 @@ def cmd_info(args: argparse.Namespace) -> int:
 # =============================================================================
 #
 # Per DESIGN_BRIEF "Lock-file token mode (post-CVE-2025-52882 defense)":
-# the per-launch token / auth credentials are also written to
+# the per-launch random token (token-auto mode, i.e. a plain ``backprop ui``)
+# is also written to
 #   $XDG_RUNTIME_DIR/backpropagate/session-<port>.lock     (Linux)
 #   ~/Library/Application Support/backpropagate/session-<port>.lock (macOS)
 #   %LOCALAPPDATA%\backpropagate\session-<port>.lock        (Windows)
 # so machine-to-machine clients (e.g. ``backprop train --watch-ui``) can
-# read the token / credentials without exposing them in argv.
+# read the token without screen-scraping the banner or exposing it in argv.
 #
-# Mode 0o600 on POSIX (owner read+write only). On Windows we fall back to
-# the per-user LOCALAPPDATA directory whose ACL is owner-restricted by
-# default — a tight ACL-rewrite via icacls would require pywin32 which
-# isn't a runtime dependency. The Windows fallback is documented in
-# handbook/security.md (cross-domain handoff to frontend agent below).
+# ``--auth`` / ``--auth-file`` launches write NO lock file: a password (or
+# even its verifier) has no business on disk, and nothing consumes one.
+#
+# Mode 0o600 on POSIX (owner read+write only). On Windows the file lives in
+# the per-user LOCALAPPDATA directory, whose inherited ACL grants access to
+# the user, SYSTEM and local Administrators only — it is NOT tightened
+# further (that would need pywin32 / icacls, not a runtime dependency).
+# The file is deleted when the UI exits. Documented in handbook/security.md.
 #
 # Cross-domain handoff to frontend agent: the test scaffold in
 # tests/test_auth_middleware.py:540 (currently pytest.skip()ed) imports
@@ -2590,16 +3216,15 @@ def _lock_file_dir() -> Path:
 
 
 def write_launch_token_lock(port: int, token: str) -> Path:
-    """Write the launch token / credentials to a per-launch lock file.
+    """Write the per-launch token to a per-launch lock file.
 
     Args:
         port: Port the UI is listening on (used to form the filename so
             two concurrent ``backprop ui`` invocations on different ports
             don't collide).
-        token: The token / credential string to persist. The caller is
-            responsible for deciding whether to persist the launch token
-            (token-auto mode) or the ``user:pass`` shape (basic-auth mode);
-            this helper writes whatever opaque string it gets.
+        token: The launch token to persist (token-auto mode only). Callers
+            must never pass a password here; this helper writes whatever
+            opaque string it gets, so the guarantee lives in ``cmd_ui``.
 
     Returns:
         Path to the lock file (the caller's CLI logs the path so the
@@ -2611,10 +3236,9 @@ def write_launch_token_lock(port: int, token: str) -> Path:
         half-formed token.
 
         On Windows: the file ends up in ``%LOCALAPPDATA%\\backpropagate\\``
-        which inherits the user's ACL by default (owner-restricted on a
-        single-user box). A tight icacls rewrite would require pywin32
-        which is not a runtime dependency; the per-user directory provides
-        the practical floor.
+        which inherits the per-user profile ACL (the user, SYSTEM and local
+        Administrators). It is not tightened further; a tight icacls rewrite
+        would require pywin32 which is not a runtime dependency.
 
     Concurrency:
         Multiple ``backprop ui --port N`` invocations on the SAME port
@@ -2660,6 +3284,43 @@ def write_launch_token_lock(port: int, token: str) -> Path:
         raise
 
     return lock_path
+
+
+def _ui_launch_url(bound_host: str, port: int, token_query: str | None) -> str:
+    """The operator-facing UI URL (single source: banner + browser opener)."""
+    url_path = f"/?token={token_query}" if token_query else "/"
+    return f"http://{bound_host}:{port}{url_path}"
+
+
+def _start_browser_opener(url: str, port: int) -> None:
+    """Open ``url`` in the default browser once the UI port accepts TCP.
+
+    Poll-based (not stdout scraping): Reflex's own 'App running at' line
+    precedes the socket by a beat under load. The watcher is a daemon
+    thread — it dies with the CLI and gives up after 3 minutes (a cold
+    production build has been measured at ~60s).
+    """
+    import socket
+    import threading
+    import time
+    import webbrowser
+
+    def _watch() -> None:
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=1):
+                    break
+            except OSError:
+                time.sleep(0.5)
+        else:
+            return
+        try:
+            webbrowser.open(url)
+        except Exception:  # noqa: BLE001 — a browser-open failure must not crash the CLI  # nosec B110
+            pass
+
+    threading.Thread(target=_watch, name="ui-browser-opener", daemon=True).start()
 
 
 def _print_ui_startup_banner(
@@ -2724,8 +3385,7 @@ def _print_ui_startup_banner(
     if os.environ.get("BACKPROPAGATE_UI_QUIET") == "1":
         return
 
-    url_path = f"/?token={token_query}" if token_query else "/"
-    url = f"http://{bound_host}:{port}{url_path}"
+    url = _ui_launch_url(bound_host, port, token_query)
 
     # Determine the mode + concrete-consequence pair (Lee & See 2004
     # trust-calibration framing — operator should know what the auth
@@ -3081,11 +3741,9 @@ def _find_port_in_use(host: str, ports: list[int]) -> int | None:
     we never block a launch that might actually have succeeded.
 
     Args:
-        host: The interface the Reflex subprocess will bind (frontend +
-            backend share the host; only the port differs).
-        ports: Candidate ports to probe — typically ``[port, port + 1]``
-            (Reflex serves the frontend on ``--port`` and the backend on
-            ``--port + 1``).
+        host: The interface the Reflex subprocess will bind.
+        ports: Candidate ports to probe. ``backprop ui`` runs Reflex in
+            production mode on ONE port, so this is just ``[port]``.
 
     Returns:
         The first occupied port, or ``None`` if all candidates are free.
@@ -3093,11 +3751,9 @@ def _find_port_in_use(host: str, ports: list[int]) -> int | None:
     import errno
     import socket
 
-    # Reflex binds the frontend host to 0.0.0.0 regardless of --backend-host
-    # (see the cmd() comment block), but the backend honors the requested
-    # host. Probe on the requested host; fall back to 127.0.0.1 if the host
-    # string isn't bindable here (e.g. a LAN IP not assigned to this box) so a
-    # mis-probe never turns into a false EADDRINUSE.
+    # Probe on the requested host; a host string that isn't bindable here
+    # (e.g. a LAN IP not assigned to this box) is skipped below (EADDRNOTAVAIL)
+    # so a mis-probe never turns into a false EADDRINUSE.
     probe_host = host or "127.0.0.1"
     for port in ports:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -3120,13 +3776,124 @@ def _find_port_in_use(host: str, ports: list[int]) -> int | None:
     return None
 
 
+# How long ``backprop ui`` waits for the Reflex tree to exit on its own after
+# Ctrl+C before it kills the whole tree, and how often it polls the child.
+_UI_STOP_GRACE_SECONDS = 10.0
+_UI_POLL_SECONDS = 0.5
+
+
+def _kill_process_tree(proc: "subprocess.Popen[Any]") -> None:
+    """Hard-kill ``proc`` and every process it spawned (best effort, never raises).
+
+    Reflex starts a granian/uvicorn server (and, in dev mode, a frontend
+    server) as grandchildren, so killing only the direct child leaves a server
+    bound to the port.
+
+    Windows: ``taskkill /F /T``, with the System32 path taken from
+    ``GetSystemDirectoryW`` (the Win32 API) rather than from ``SYSTEMROOT``,
+    which a caller's environment could point at an attacker-chosen directory.
+    POSIX: kill the child's process group when it has its own, otherwise the
+    child and (when ``psutil`` is installed) its descendants.
+    """
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            buf = ctypes.create_unicode_buffer(260)
+            length = ctypes.windll.kernel32.GetSystemDirectoryW(buf, 260)  # type: ignore[attr-defined,unused-ignore]
+            taskkill = os.path.join(buf.value, "taskkill.exe") if length else "taskkill"
+            subprocess.run(  # nosec B603 - fixed argv, absolute System32 path, pid is an int
+                [taskkill, "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+                check=False,
+            )
+        else:
+            import signal as _signal
+
+            own_group = os.getpgid(proc.pid) != os.getpgid(0)
+            if own_group:
+                os.killpg(os.getpgid(proc.pid), _signal.SIGKILL)
+            else:
+                try:
+                    import psutil
+
+                    for child in psutil.Process(proc.pid).children(recursive=True):
+                        try:
+                            child.kill()
+                        except psutil.Error:
+                            pass
+                except ImportError:
+                    pass
+    except Exception:  # noqa: BLE001 - last-resort cleanup must not raise  # nosec B110
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def _run_reflex(
+    cmd: list[str],
+    env: dict[str, str] | None = None,
+    cwd: str | None = None,
+) -> "subprocess.CompletedProcess[Any]":
+    """Run the Reflex server and return when it exits; Ctrl+C-safe on Windows.
+
+    ``subprocess.run`` waits with ``WaitForSingleObject(INFINITE)`` on
+    Windows, which a console Ctrl+C / Ctrl+Break cannot interrupt: the CLI only
+    saw its ``KeyboardInterrupt`` once Reflex had exited, so a Reflex whose
+    shutdown hung (intermittent) left ``backprop ui`` unstoppable. Poll with a
+    short timeout instead so the interrupt is delivered promptly.
+
+    On ``KeyboardInterrupt`` the Reflex tree got the same Ctrl+C (it shares the
+    console), so it is given ``_UI_STOP_GRACE_SECONDS`` to exit by itself; if it
+    has not, the whole tree is killed. A second Ctrl+C during the grace period
+    skips the wait. The ``KeyboardInterrupt`` is re-raised once the tree is down.
+    """
+    import time
+
+    proc = subprocess.Popen(cmd, env=env, cwd=cwd)  # nosec B603 - cmd is internally constructed
+    try:
+        while True:
+            try:
+                returncode = proc.wait(timeout=_UI_POLL_SECONDS)
+            except subprocess.TimeoutExpired:
+                continue
+            return subprocess.CompletedProcess(cmd, returncode)
+    except KeyboardInterrupt:
+        try:
+            deadline = time.monotonic() + _UI_STOP_GRACE_SECONDS
+            while proc.poll() is None and time.monotonic() < deadline:
+                try:
+                    proc.wait(timeout=_UI_POLL_SECONDS)
+                except subprocess.TimeoutExpired:
+                    pass
+        except KeyboardInterrupt:
+            pass  # second Ctrl+C: stop waiting, go straight to the kill
+        if proc.poll() is None:
+            _kill_process_tree(proc)
+            try:
+                proc.wait(timeout=10)
+            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                pass
+        raise
+    except BaseException:
+        # Anything else (SystemExit, an unexpected error): never orphan the server.
+        if proc.poll() is None:
+            _kill_process_tree(proc)
+        raise
+
+
 def cmd_ui(args: argparse.Namespace) -> int:
     """
     Execute the ui command to launch the Reflex web interface.
 
     The Web UI migrated from Gradio to Reflex in v1.1.0 (2026-05-21). This
-    handler subprocess-launches ``reflex run`` from the directory containing
-    ``rxconfig.py``. All validation runs BEFORE the subprocess launch — auth
+    handler subprocess-launches ``reflex run --env prod`` (one port; the
+    backend serves the compiled frontend, so the auth middleware fronts every
+    request) from the directory containing ``rxconfig.py``. All validation runs BEFORE the subprocess launch — auth
     shape, share-without-auth refuse-to-start, host-without-auth refuse-to-
     start — so misconfigured launches fail loudly on the CLI side regardless
     of what the UI framework does.
@@ -3134,7 +3901,12 @@ def cmd_ui(args: argparse.Namespace) -> int:
     Post-Wave-6 (v1.2.0): with ``ENFORCEMENT_AVAILABLE=True`` the Reflex UI
     enforces the auth contract via FastAPI middleware. ``--auth`` is now a
     normal flag that flows through ``validate_auth_shape`` and into the
-    subprocess via ``BACKPROPAGATE_UI_AUTH``. What remains gated:
+    subprocess as a salted scrypt verifier (``BACKPROPAGATE_UI_AUTH_VERIFIER``
+    + ``BACKPROPAGATE_UI_AUTH_USER``); the plaintext password never leaves
+    this process and is never written to disk. Without ``--auth`` a random
+    per-launch token (``BACKPROPAGATE_UI_LAUNCH_TOKEN``) is generated, printed
+    in the banner URL and written to a 0600 lock file that is removed on exit.
+    What remains gated:
 
     * ``--share`` without ``--auth`` — a public URL with no auth is the bug
       v1.2 closed; refuses with ``RUNTIME_UI_AUTH_NOT_ENFORCED``.
@@ -3344,7 +4116,7 @@ def cmd_ui(args: argparse.Namespace) -> int:
     # (auth.py import error). What it does NOT catch: a runtime regression
     # where FastAPI middleware imports cleanly but raises AttributeError at
     # request time. Adding a Popen + probe loop is a moderate refactor that
-    # requires reworking the subprocess.run call site to a non-blocking
+    # requires reworking the _run_reflex call site to a non-blocking
     # Popen with a healthcheck thread. Tracked as the v1.4 followup
     # "BRIDGE-V14-UI-PROBE" so the auth contract assertion catches both
     # the import-time + runtime layers (same defensive depth that caught
@@ -3390,10 +4162,16 @@ def cmd_ui(args: argparse.Namespace) -> int:
             _print_info(f"Suggestion: {e.suggestion}")
         return EXIT_USER_ERROR
 
-    # Resolve the directory containing rxconfig.py. Reflex requires the
-    # ``app_name`` package to be a direct subdirectory of the cwd, so we use
-    # the package dir (``.../backpropagate/``) which ships
-    # ``rxconfig.py`` + ``ui_app/`` side-by-side.
+    # Resolve the package directory shipping the rxconfig.py TEMPLATE
+    # (``.../backpropagate/``, side-by-side with ``ui_app/``). Reflex itself
+    # no longer runs there: ``reflex run`` writes .web/ .states/ reflex.lock/
+    # uploaded_files/ ... into its cwd, and read-only install locations (the
+    # Store MSIX layout is the forcing case) must stay pristine. Since v1.8.2
+    # the Reflex cwd is a per-user working directory holding a stub rxconfig
+    # rendered from the package template. If that folder cannot be created,
+    # a writable source checkout may still run from the package directory;
+    # a read-only package raises RUNTIME_UI_WORKDIR_UNAVAILABLE and is not
+    # written. See ui_workdir.prepare_ui_cwd.
     package_dir = Path(__file__).resolve().parent
     rx_config = package_dir / "rxconfig.py"
     if not rx_config.exists():
@@ -3407,25 +4185,28 @@ def cmd_ui(args: argparse.Namespace) -> int:
         )
         return EXIT_RUNTIME_ERROR
 
-    # CLIUI-B-004 (Stage C proactive): port pre-flight. Reflex serves the
-    # frontend on --port and the backend on --port+1; if EITHER is already
-    # bound, the subprocess dies 30-60s in with a bare traceback. Probe both
-    # here so the operator gets a structured EADDRINUSE error naming the port
-    # + the --port remedy BEFORE we spawn cloudflared or print "Launching...".
+    from .ui_workdir import prepare_ui_cwd
+
+    ui_cwd = prepare_ui_cwd(package_dir, warn=_print_warning)
+
+    # CLIUI-B-004 (Stage C proactive): port pre-flight. Reflex runs in
+    # production mode on the single --port (the backend serves the compiled
+    # frontend itself); if it is already bound, the subprocess dies 30-60s in
+    # with a bare traceback. Probe it here so the operator gets a structured
+    # EADDRINUSE error naming the port + the --port remedy BEFORE we spawn
+    # cloudflared or print "Launching...".
     # Done after the auth/host gates so a misconfigured launch still fails on
     # the auth axis first (the higher-severity contract), and before the
     # cloudflared spawn so a busy port doesn't leak a public tunnel.
     _preflight_host = getattr(args, "host", None) or "127.0.0.1"
-    _busy_port = _find_port_in_use(_preflight_host, [args.port, args.port + 1])
+    _busy_port = _find_port_in_use(_preflight_host, [args.port])
     if _busy_port is not None:
-        _which = "frontend" if _busy_port == args.port else "backend (--port + 1)"
         raise BackpropagateError(
-            f"Port {_busy_port} ({_which}) is already in use on "
-            f"{_preflight_host}; the Reflex UI needs both {args.port} and "
-            f"{args.port + 1} free.",
+            f"Port {_busy_port} is already in use on {_preflight_host}; "
+            "the Reflex UI needs it free.",
             suggestion=(
-                f"Pick a free port with --port <N> (the backend uses N+1, so "
-                f"leave a gap), or stop whatever is holding {_busy_port} "
+                "Pick a free port with --port <N>, or stop whatever is "
+                f"holding {_busy_port} "
                 "(a previous `backprop ui` that didn't exit is the usual "
                 "culprit — check `lsof -i :%d` on POSIX or "
                 "`netstat -ano | findstr :%d` on Windows)."
@@ -3434,19 +4215,37 @@ def cmd_ui(args: argparse.Namespace) -> int:
             code="RUNTIME_UI_PORT_IN_USE",
         )
 
-    # Set env vars that Reflex's state can pick up. ``BACKPROPAGATE_UI_AUTH``
-    # is the agreed handoff for the Reflex side to enforce per-request auth
-    # via FastAPI middleware once Phase 3 wires it. For Phase 1 the variable
-    # is exported but Reflex doesn't read it yet.
+    # Build the env the Reflex child sees. The auth hand-off is one of:
+    #   * --auth / --auth-file: BACKPROPAGATE_UI_AUTH_USER + a salted scrypt
+    #     BACKPROPAGATE_UI_AUTH_VERIFIER. The plaintext password NEVER crosses
+    #     the process boundary (env vars are readable by same-user processes
+    #     and inherited by every grandchild) and is never written to disk.
+    #   * neither: a per-launch random BACKPROPAGATE_UI_LAUNCH_TOKEN
+    #     (token-auto mode). The default launch is NOT unauthenticated: the
+    #     middleware demands ``?token=`` on the first request and then a
+    #     signed session cookie.
     env = os.environ.copy()
-    # BRIDGE-B-001: strip ambient BACKPROPAGATE_UI_AUTH when --auth not passed;
-    # prevents ambient-env bypass of refuse-to-start once ENFORCEMENT_AVAILABLE
-    # flips. Without this, `BACKPROPAGATE_UI_AUTH=u:p backprop ui` (no --auth)
-    # would pass the CLI gate then silently activate auth in the Reflex child.
-    if args.auth is None:
-        env.pop("BACKPROPAGATE_UI_AUTH", None)
+    # BRIDGE-B-001: strip every ambient auth variable before deciding what to
+    # hand over. Without this, `BACKPROPAGATE_UI_AUTH=u:p backprop ui` (no
+    # --auth) would pass the CLI gate then activate plaintext auth in the
+    # Reflex child; and an ambient LAUNCH_TOKEN / VERIFIER would let a stale
+    # value override what this launch decided.
+    for _stale in (
+        "BACKPROPAGATE_UI_AUTH",
+        "BACKPROPAGATE_UI_AUTH_USER",
+        "BACKPROPAGATE_UI_AUTH_VERIFIER",
+        "BACKPROPAGATE_UI_LAUNCH_TOKEN",
+    ):
+        env.pop(_stale, None)
+    launch_token: str | None = None
     if auth:
-        env["BACKPROPAGATE_UI_AUTH"] = f"{auth[0]}:{auth[1]}"
+        from .ui_security import hash_password
+
+        env["BACKPROPAGATE_UI_AUTH_USER"] = auth[0]
+        env["BACKPROPAGATE_UI_AUTH_VERIFIER"] = hash_password(auth[1])
+    else:
+        launch_token = secrets.token_urlsafe(32)
+        env["BACKPROPAGATE_UI_LAUNCH_TOKEN"] = launch_token
     env["BACKPROPAGATE_UI_PORT"] = str(args.port)
     # Communicate the bind address so the middleware can enforce a
     # Host-header allow-list (DNS-rebinding defense). When --host is omitted
@@ -3497,70 +4296,78 @@ def cmd_ui(args: argparse.Namespace) -> int:
             )
             return EXIT_RUNTIME_ERROR
 
-    # BRIDGE-F-002 auth-polish item 3 (v1.3 Wave 6a): write the credential
+    # BRIDGE-F-002 auth-polish item 3 (v1.3 Wave 6a): write the launch token
     # to a per-launch lock file at $XDG_RUNTIME_DIR/backpropagate/session-
     # <port>.lock (or the platform equivalent) so machine-to-machine clients
-    # (`backprop train --watch-ui` and similar) can pick up the auth string
-    # without it appearing in argv / ps output. Mode 0o600 on POSIX; the
-    # Windows fallback inherits the per-user LOCALAPPDATA ACL.
+    # (`backprop train --watch-ui` and similar) can pick it up without it
+    # appearing in argv / ps output. Mode 0o600 on POSIX; on Windows the file
+    # sits under %LOCALAPPDATA% and inherits the per-user profile ACL.
     #
-    # We persist either the explicit user:pass (basic-auth mode) or the
-    # launch token (token-auto mode; not yet exposed on the CLI but the
-    # helper is forward-compatible). NO_AUTH_LOCAL_ONLY skips lock-file
-    # creation entirely — there's nothing to authenticate against.
+    # Only the launch token is ever persisted (token-auto mode). --auth /
+    # --auth-file launches skip the lock file entirely: the password must not
+    # be written to disk, and a verifier on disk would serve no consumer.
     lock_file_path: Path | None = None
-    lock_payload = env.get("BACKPROPAGATE_UI_AUTH") or env.get("BACKPROPAGATE_UI_LAUNCH_TOKEN")
-    if lock_payload:
+    if launch_token:
         try:
-            lock_file_path = write_launch_token_lock(args.port, lock_payload)
-            _print_info(f"Auth lock-file: {lock_file_path} (mode 0o600 on POSIX)")
+            lock_file_path = write_launch_token_lock(args.port, launch_token)
+            if os.name == "posix":
+                _print_info(f"Launch-token lock-file: {lock_file_path} (mode 0600, owner only)")
+            else:
+                _print_info(
+                    f"Launch-token lock-file: {lock_file_path} (protected by the "
+                    "per-user profile ACL: you, SYSTEM and Administrators can read "
+                    "it; deleted when the UI exits)"
+                )
         except Exception as exc:  # noqa: BLE001 — lock-file is best-effort observability
             # Don't abort the UI launch just because the lock file failed;
-            # the credential still flows via env var. Surface the reason so
-            # an operator who NEEDS the lock-file path (M2M consumers) can
-            # triage. Auth itself is unaffected.
+            # the token still flows via the child env and the banner URL.
+            # Surface the reason so an operator who NEEDS the lock-file path
+            # (M2M consumers) can triage. Auth itself is unaffected.
             _print_warning(
                 f"Could not write launch lock-file ({exc}); M2M consumers "
-                "will need to read BACKPROPAGATE_UI_AUTH from their own env."
+                "will need to copy the token from the startup banner URL."
             )
 
-    # Reflex's port convention: the frontend serves on --frontend-port and
-    # the backend on --backend-port. We map --port to the frontend (what
-    # users hit in the browser) and the backend gets port+1.
+    # Port model: ONE port, production mode.
     #
-    # BRIDGE-B-001 (Wave 3.5, v1.3): pass --backend-host through to the
-    # Reflex subprocess so the operator-requested bind actually takes effect.
-    # Without this, Reflex's default backend_host="0.0.0.0" (reflex_base.config)
-    # silently bound the FastAPI backend to ALL interfaces regardless of the
-    # operator's --host value — making --host advertise control it didn't
-    # deliver. The CLI's refuse-to-start gates (loopback-only without --auth)
-    # were the only thing standing between a default install and a LAN-exposed
-    # backend; passing --backend-host here makes the bind match what the
-    # operator asked for.
+    # ``reflex run`` in dev mode starts a Vite frontend on --frontend-port and
+    # a separate backend on --backend-port. That cannot work for this package:
+    # the dev backend calls ``reflex.utils.exec.get_reload_paths()``, which
+    # walks up from the app module and raises ``RuntimeError: There should not
+    # be an __init__.py file in your app root directory`` because the app root
+    # (``backpropagate/``, the cwd that holds rxconfig.py) is a real package
+    # with a non-empty ``__init__.py`` (checked on Reflex 0.9.3, 0.9.5 and
+    # 0.9.12). It also leaves the auth middleware on the backend port while
+    # the browser opens the frontend port, so a ``?token=`` URL on the
+    # frontend port never reaches it, and the Vite dev server binds 0.0.0.0
+    # regardless of --backend-host.
     #
-    # Default (no --host): resolves to "127.0.0.1" so the backend is loopback
-    # by default — matches the loopback-first posture the CLI documents.
-    # When --host LAN-IP --auth user:pass passes the gate, the operator-
-    # supplied host flows through.
+    # ``reflex run --env prod`` has none of these problems: the compiled
+    # frontend is mounted INTO the backend ASGI app (``get_frontend_mount``
+    # appends it before the ``api_transformer`` chain is applied), so the auth
+    # / Host / rate-limit middleware fronts every byte on a single port, and
+    # there is a single listener bound to the requested host. The prod path
+    # never calls ``get_reload_paths``. Reflex requires the two ports to be
+    # equal in prod, so both flags carry the same number.
     #
-    # Frontend bind caveat: the Reflex-generated .web/package.json uses
-    # `react-router dev --host` which binds 0.0.0.0 regardless of this
-    # backend-host knob. That is a frontend-domain follow-up — the load-
-    # bearing security on the backend (the FastAPI/uvicorn process where
-    # the API and WebSocket live) is now bound as the operator requested,
-    # and the auth middleware's Host-header allowlist + HTTP Basic check
-    # (BACKPROPAGATE_UI_HOST_BIND-driven) is the enforcement layer in either
-    # case.
+    # BRIDGE-B-001 (Wave 3.5, v1.3): --backend-host carries the operator's
+    # --host so the bind matches what was asked. Default (no --host) is
+    # 127.0.0.1, the loopback-first posture. When --host LAN-IP --auth
+    # user:pass passes the gate, the operator-supplied host flows through;
+    # the middleware's Host-header allowlist (BACKPROPAGATE_UI_HOST_BIND) and
+    # the credential check remain the enforcement layer either way.
     backend_host = requested_host or "127.0.0.1"
     cmd = [
         sys.executable,
         "-m",
         "reflex",
         "run",
+        "--env",
+        "prod",
         "--frontend-port",
         str(args.port),
         "--backend-port",
-        str(args.port + 1),
+        str(args.port),
         "--backend-host",
         backend_host,
     ]
@@ -3587,24 +4394,62 @@ def cmd_ui(args: argparse.Namespace) -> int:
             "ui_subprocess_starting",
             host_bind=backend_host,
             port=args.port,
-            auth_mode=("basic" if auth else "none"),
+            auth_mode=("basic" if auth else "token"),
             share=bool(args.share),
             cmd=cmd,
         )
     except Exception:  # noqa: BLE001 — observability must not block launch  # nosec B110
         pass
 
+    # Offline frontend (v1.8.2 MSIX track): when the package ships a prebuilt
+    # frontend payload (ui_frontend_payload/), seed it into the per-user
+    # workdir, install the pinned bun at Reflex's probe path, and warm the
+    # install-cache marker so the very first launch needs no network. No-ops
+    # for pip installs (no payload). The marker fingerprint spans
+    # set-ordered config JSON, so warmup + the real run must share ONE
+    # PYTHONHASHSEED. That seed is a per-install SECRET (a public constant on
+    # a network-reachable server would enable hash-flooding): it is generated
+    # inside prepare_offline_frontend, persisted in the per-user seed record,
+    # and returned so we pin the real run to the same value.
+    from . import ui_frontend as _ui_frontend
+
+    if _ui_frontend.payload_present(package_dir):
+        try:
+            _seeded, _ui_hash_seed = _ui_frontend.prepare_offline_frontend(
+                ui_cwd,
+                package_dir,
+                port=args.port,
+                backend_host=backend_host,
+                child_env=env,
+                warn=_print_warning,
+                info=_print_info,
+            )
+        except OSError as _seed_exc:
+            _print_warning(
+                f"Could not seed the bundled UI frontend ({_seed_exc}); "
+                "continuing — the first launch may need network access."
+            )
+        else:
+            if _ui_hash_seed is not None:
+                env["PYTHONHASHSEED"] = _ui_hash_seed
+
     # BRIDGE-B (Stage C auth-polish): Jupyter-pattern startup banner.
     # Printed AFTER the refuse-to-start gates have fired (lines above)
-    # and BEFORE the subprocess.run call so the operator sees it the
+    # and BEFORE the _run_reflex call so the operator sees it the
     # moment the launch is decided. Suppressed by BACKPROPAGATE_UI_QUIET=1.
     _print_ui_startup_banner(
         bound_host=backend_host,
         port=args.port,
         auth=auth,
         share=bool(args.share),
-        token_query=None,
+        token_query=launch_token,
     )
+
+    # --open-browser (v1.8.2): open the default browser at the banner URL
+    # once the port actually accepts connections (the Store tile launcher
+    # passes this flag).
+    if getattr(args, "open_browser", False):
+        _start_browser_opener(_ui_launch_url(backend_host, args.port, launch_token), args.port)
 
     import time as _time  # local import to keep cold-start of `backprop --help` cheap
     _ui_start_ts = _time.monotonic()
@@ -3620,9 +4465,10 @@ def cmd_ui(args: argparse.Namespace) -> int:
         # banners. The structured-log peer event 'ui_subprocess_phase_launching'
         # fires alongside so JSON consumers see the same lifecycle marker.
         _print_info(
-            "==> Reflex compiling frontend (first start may take 30-60s; "
-            "subsequent starts are cached). Open the URL after the "
-            "'App running at' line appears."
+            "==> Reflex building the production frontend (first start "
+            "installs and builds, up to a minute or two; later starts take "
+            "about 20s). Open the URL after the 'App running at' line "
+            "appears."
         )
         try:
             _ui_logger.info(
@@ -3633,7 +4479,7 @@ def cmd_ui(args: argparse.Namespace) -> int:
             )
         except Exception:  # noqa: BLE001  # nosec B110
             pass
-        result = subprocess.run(cmd, env=env, cwd=str(package_dir))  # nosec B603 — cmd is internally constructed
+        result = _run_reflex(cmd, env=env, cwd=str(ui_cwd))
         _duration = _time.monotonic() - _ui_start_ts
         try:
             _ui_logger.info(
@@ -3815,7 +4661,15 @@ def cmd_config(args: argparse.Namespace) -> int:
         print(f"\n{Colors.BOLD}Model{Colors.RESET}")
         _print_kv("name", settings.model.name)
         _print_kv("max_seq_length", str(settings.model.max_seq_length))
-        _print_kv("trust_remote_code", str(settings.model.trust_remote_code))
+        from .config import is_store_edition
+
+        if is_store_edition():
+            _print_kv(
+                "trust_remote_code",
+                "False (Store edition ignores the opt-in)",
+            )
+        else:
+            _print_kv("trust_remote_code", str(settings.model.trust_remote_code))
 
         print(f"\n{Colors.BOLD}LoRA{Colors.RESET}")
         _print_kv("r", str(settings.lora.r))
@@ -4301,7 +5155,7 @@ def _build_runs_payload(
         "output_dir": <str>, "runs": [...]}`` where each run dict has a
         stable set of fields suitable for table rendering.
     """
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     projected: list[dict[str, Any]] = []
     for entry in runs:
@@ -4350,7 +5204,7 @@ def _build_runs_payload(
 
     return {
         "schema_version": RUNS_JSON_SCHEMA_VERSION,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
         "output_dir": str(output_dir),
         "runs": projected,
     }
@@ -6167,6 +7021,12 @@ def cmd_eval(args: argparse.Namespace) -> int:
         "metrics": metrics,
         "references": references,
     }
+    # `pass_rate` executes model-generated code. The opt-in and timeout are
+    # forwarded only when given so every other eval call is unchanged.
+    if getattr(args, "allow_code_exec", False):
+        eval_kwargs["allow_code_execution"] = True
+    if getattr(args, "code_exec_timeout", None) is not None:
+        eval_kwargs["code_exec_timeout"] = args.code_exec_timeout
 
     primary = evaluate_run(args.run_id, **eval_kwargs)
 
@@ -6532,6 +7392,91 @@ _VRAM_BATCH_SIZE_TIERS: list[tuple[float, int, str]] = [
 _VRAM_TIER_TOLERANCE_GB: float = 1.5
 
 
+def _cmd_calibrate_body(args: argparse.Namespace) -> int:
+    """``backprop estimate-vram <model> --calibrate``: measure this model's
+    training memory on the GPU that is running and store the result.
+
+    Exit codes: 0 measured and saved; 2 the measurement could not run or be
+    fitted (``RUNTIME_VRAM_CALIBRATION_FAILED``).
+    """
+    from . import vram_calibration as vc
+
+    mode = getattr(args, "mode", "lora")
+    base_4bit = not bool(getattr(args, "no_4bit", False))
+    job = getattr(args, "_ui_job", None)
+    as_json = bool(getattr(args, "json", False))
+
+    def say(text: str) -> None:
+        if not as_json:
+            _print_info(text)
+
+    def on_event(row: dict[str, Any]) -> None:
+        event = row.get("event")
+        if event == "loading":
+            say(f"Loading {args.model} (GPU budget {row.get('budget_gib', 0):.1f} GB)...")
+        elif event == "loaded":
+            say(
+                f"Loaded: {row.get('load_gib', 0):.2f} GB "
+                f"(every run also needs {row.get('floor_gib', 0):.2f} GB while training)"
+            )
+            if job is not None:
+                job.writer.phase("measuring")
+        elif event == "probe":
+            label = f"batch {row.get('batch')} x {row.get('seq')} tokens"
+            if row.get("oom"):
+                say(f"{label}: ran out of memory (recorded; stopping here)")
+            else:
+                say(f"{label}: peak {row.get('peak_gib', 0):.2f} GB")
+            if job is not None:
+                job.writer.phase(f"measured {label}")
+        elif event == "skipped":
+            say(
+                f"batch {row.get('batch')} x {row.get('seq')} tokens: skipped, "
+                f"predicted {row.get('predicted_gib', 0):.1f} GB is over the budget"
+            )
+
+    if not as_json:
+        _print_header("Backpropagate VRAM calibration")
+        _print_kv("Model", args.model)
+        _print_kv("Mode", "full" if mode == "full" else ("QLoRA (4-bit)" if base_4bit else "LoRA (16-bit)"))
+    try:
+        cal = vc.calibrate(args.model, mode=mode, base_4bit=base_4bit, on_event=on_event)
+    except vc.CalibrationError as exc:
+        _print_error(f"[RUNTIME_VRAM_CALIBRATION_FAILED] {exc}")
+        return EXIT_RUNTIME_ERROR
+    # No output_path for the UI job: the measurement store lives outside the
+    # UI sandbox (and is not something to export). The card shows "measured".
+    if as_json:
+        import json
+        from dataclasses import asdict
+
+        print(json.dumps({"schema_version": CLI_JSON_SCHEMA_VERSION, "calibration": asdict(cal)}, indent=2))
+        return EXIT_OK
+    print()
+    _print_success(f"Measured on {cal.machine.get('gpu', 'this GPU')}")
+    _print_kv("Loaded model", f"{cal.load_gib:.2f} GB")
+    _print_kv("Training floor", f"{cal.floor_gib:.2f} GB")
+    if cal.mode == "full" and cal.rows_measured:
+        _print_kv("Gradients + optimizer", f"{cal.fixed_gib:.2f} GB (every batch size)")
+        _print_kv("Each row of 2,048 tokens", f"{cal.rows_gib(1, 2048):.2f} GB (the formula's cost)")
+    elif cal.rows_measured:
+        _print_kv("Each row of 1,024 tokens", f"{cal.rows_gib(1, 1024):.2f} GB")
+        _print_kv("Each row of 2,048 tokens", f"{cal.rows_gib(1, 2048):.2f} GB")
+        _print_kv("Probes", f"highest cost per token used; they differed by {cal.max_residual_pct:.0f}%")
+    else:
+        _print_warning(
+            "No probe large enough to measure the per-row cost fitted in the "
+            "free VRAM. The load size is measured; the per-row cost stays the "
+            "built-in formula's."
+        )
+    _print_kv("Saved to", str(vc.calibration_path()))
+    _print_info(
+        "`backprop estimate-vram` and the web UI now use this measurement for "
+        "this model on this GPU."
+    )
+    return EXIT_OK
+
+
 def cmd_estimate_vram(args: argparse.Namespace) -> int:
     """Execute the ``backprop estimate-vram <model>`` subcommand (BRIDGE-F-008).
 
@@ -6544,6 +7489,9 @@ def cmd_estimate_vram(args: argparse.Namespace) -> int:
         0   table printed
         1   --vram-gb out of plausible range
     """
+    if getattr(args, "calibrate", False):
+        return _run_as_ui_job(args, _cmd_calibrate_body, "loading")
+
     # Resolve VRAM: explicit override > torch query > error.
     vram_gb: float | None = None
     detected_via = "unknown"
@@ -6593,15 +7541,35 @@ def cmd_estimate_vram(args: argparse.Namespace) -> int:
     cli_lora_r = getattr(args, "lora_r", None)
     cli_batch_size = getattr(args, "batch_size", None)
     cli_offload = bool(getattr(args, "full_ft_offload", False))
-    if cli_batch_size is not None or mode == "full" or cli_offload:
+    # --no-4bit: price the base model unquantized (16-bit) instead of nf4 QLoRA.
+    cli_quantize_base = not bool(getattr(args, "no_4bit", False))
+    if (
+        cli_batch_size is not None
+        or mode == "full"
+        or cli_offload
+        or not cli_quantize_base
+    ):
         try:
             from .trainer import estimate_vram as _estimate_vram
+            _estimate_kwargs: dict[str, Any] = {}
+            if not cli_quantize_base:
+                # Only forwarded when set, so the default call is unchanged.
+                _estimate_kwargs["quantize_base"] = False
+            if getattr(args, "no_gradient_checkpointing", False):
+                _estimate_kwargs["gradient_checkpointing"] = False
+            if getattr(args, "target_modules", None):
+                _estimate_kwargs["target_modules"] = _parse_target_modules(args.target_modules)
+            if getattr(args, "no_calibration", False) or args.vram_gb is not None:
+                # A stored measurement belongs to THIS GPU; --vram-gb
+                # simulates another card, so it uses the formula.
+                _estimate_kwargs["use_calibration"] = False
             estimate = _estimate_vram(
                 model=args.model,
                 mode=mode,
                 lora_r=cli_lora_r if cli_lora_r is not None else 16,
                 batch_size=cli_batch_size if cli_batch_size is not None else 1,
                 offload=cli_offload,
+                **_estimate_kwargs,
             )
             # Coerce the dataclass-shaped estimate into a dict for JSON /
             # human-readable rendering. Defensive: accept either a dict
@@ -6623,6 +7591,7 @@ def cmd_estimate_vram(args: argparse.Namespace) -> int:
                         "param_count_billions",
                         "mode",
                         "notes",
+                        "source",
                     )
                 }
         except Exception as exc:  # noqa: BLE001 — best effort
@@ -6639,6 +7608,8 @@ def cmd_estimate_vram(args: argparse.Namespace) -> int:
         "detected_via": detected_via,
         "recommended_batch_size": selected_tier[1],
         "tier_notes": selected_tier[2],
+        # True = nf4 4-bit QLoRA base (the default); False with --no-4bit.
+        "quantize_base": cli_quantize_base,
         "tiers": [
             {"vram_min_gb": t[0], "batch_size": t[1], "note": t[2]}
             for t in _VRAM_BATCH_SIZE_TIERS
@@ -6668,6 +7639,12 @@ def cmd_estimate_vram(args: argparse.Namespace) -> int:
     if per_config_estimate is not None:
         print(f"\n{Colors.BOLD}Per-config estimate ({mode}){Colors.RESET}")
         _format = lambda v: (f"{v:.2f} GB" if isinstance(v, (int, float)) else "-")  # noqa: E731
+        _measured = per_config_estimate.get("source") == "measured"
+        _print_kv(
+            "Source",
+            "measured on this GPU" if _measured
+            else "built-in formula (run with --calibrate to measure on this GPU)",
+        )
         _print_kv("Total VRAM (est.)", _format(per_config_estimate.get("total_gb")))
         _print_kv("Model weights", _format(per_config_estimate.get("model_weights_gb")))
         if mode == "lora":
@@ -6967,6 +7944,96 @@ def cmd_ollama_shelf(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_colab_plan(args: argparse.Namespace) -> int:
+    """Handle `backprop colab plan` — build a $0.00 T4/2x-T4 colab-runner v0.4.0 shard workspace."""
+    import json
+
+    from . import colab as colab_mod
+
+    try:
+        raw_seeds = [s.strip() for s in str(args.seeds).split(",") if s.strip()]
+        seeds = [int(s) for s in raw_seeds]
+    except ValueError:
+        _print_error(f"Invalid --seeds value {args.seeds!r}: expected comma-separated integers.")
+        return EXIT_USER_ERROR
+
+    try:
+        plan = colab_mod.build_colab_train_workspace(
+            args.out,
+            model=args.model,
+            dataset=args.dataset,
+            seeds=seeds,
+            card=args.card,
+            shape=args.shape,
+            shards=args.shards,
+            workers=args.workers,
+            cap=args.cap,
+            max_rate=args.max_rate,
+            wall_s=args.wall_s,
+            steps=args.steps,
+            lora_r=args.lora_r,
+        )
+    except (ValueError, OSError) as exc:
+        _print_error(str(exc))
+        return EXIT_USER_ERROR
+
+    print(json.dumps(plan, indent=2))
+    return EXIT_OK
+
+
+def cmd_colab_run(args: argparse.Namespace) -> int:
+    """Handle `backprop colab run` — execute a Colab shard workspace via colab-runner."""
+    import json
+
+    from . import colab as colab_mod
+
+    out_path = Path(args.out).resolve()
+    spec_path = Path(args.spec).resolve() if args.spec else (out_path / "colab-window.toml")
+    try:
+        res = colab_mod.run_colab_shard_run(
+            spec_path,
+            out_path / "shards",
+            shards=args.shards,
+            workers=args.workers,
+            card=args.card,
+            shape=args.shape,
+            cap=args.cap,
+            max_rate=args.max_rate,
+            wall_s=args.wall_s,
+            dry=bool(args.dry),
+            local_cpu=bool(args.local_cpu),
+            resume=bool(args.resume),
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        _print_error(str(exc))
+        return EXIT_USER_ERROR
+    except RuntimeError as exc:
+        _print_error(str(exc))
+        return EXIT_RUNTIME_ERROR
+
+    print(json.dumps(res, indent=2))
+    return EXIT_OK
+
+
+def cmd_colab_merge(args: argparse.Namespace) -> int:
+    """Handle `backprop colab merge` — merge shard_output.jsonl files from completed shards."""
+    import json
+
+    from . import colab as colab_mod
+
+    out_path = Path(args.out).resolve()
+    shards_dir = (out_path / "shards") if (out_path / "shards").is_dir() else out_path
+    merged_dest = Path(args.merged_out).resolve() if args.merged_out else (out_path / "merged_shards.jsonl")
+    try:
+        merged = colab_mod.merge_colab_shard_outputs(shards_dir, merged_dest)
+    except (ValueError, FileNotFoundError, OSError) as exc:
+        _print_error(str(exc))
+        return EXIT_USER_ERROR
+
+    print(json.dumps(merged, indent=2))
+    return EXIT_OK if merged["ok"] else EXIT_USER_ERROR
+
+
 # =============================================================================
 # PARSER
 # =============================================================================
@@ -7066,6 +8133,7 @@ Subcommands (grouped by workflow):
     train           Train a model (single run)
     multi-run       SLAO multi-run training with LoRA merging
     resume          Resume a crashed / interrupted training run
+    colab           Plan, run, or merge sharded QLoRA fine-tuning on Google Colab (T4 / 2x T4)
     replay          Re-run an existing run with the same config (fresh run_id)
 
   Inspection:
@@ -7243,9 +8311,16 @@ Tips:
     train_parser.add_argument(
         "--lora-r",
         type=_positive_int,
-        default=256,
-        help="LoRA rank (default: 256 in v1.3 'quality' preset; pass --lora-preset=fast for v1.2.x rank-16 footprint). Must be > 0.",
+        default=None,
+        help=(
+            "LoRA rank. Default: the rank of the LoRA preset (see --lora-preset; "
+            "256 for quality, 64 for balanced, 16 for fast). Setting it turns "
+            "the automatic preset choice off. Must be > 0."
+        ),
     )
+    # ui-v2 P3: per-run knobs the web form passes (alpha, dropout, target
+    # modules, 16-bit base, tracker run name, checkpointing, temperature stop).
+    _add_p3_training_args(train_parser, multi=False)
     # BRIDGE Wave 6b (v1.3): five new LoRA / training knobs added in
     # lock-step with the backend agent's Wave 6b additions
     # (DoRA / packing-default / PiSSA-LoftQ / quality-vs-fast preset /
@@ -7282,13 +8357,15 @@ Tips:
     )
     train_parser.add_argument(
         "--lora-preset",
-        choices=["quality", "fast"],
-        default="quality",
+        choices=["auto", "quality", "balanced", "fast"],
+        default="auto",
         help=(
-            "LoRA configuration preset. 'quality' = rank 256 + all-linear "
-            "+ 10x LR (new v1.3 default, matches full fine-tuning per "
-            "Biderman 2024). 'fast' = rank 16 + q+v + 1x LR (v1.2 "
-            "defaults; smaller memory footprint)."
+            "LoRA shape. 'quality' = rank 256, alpha 512, every linear layer. "
+            "'balanced' = rank 64, alpha 128, every linear layer (a 7B model on "
+            "a 16 GB card). 'fast' = rank 16, alpha 32, q and v only. 'auto' "
+            "(default) uses the largest of the three that is estimated to fit "
+            "the GPU memory that is free, unless --lora-r, --lora-alpha or "
+            "--target-modules is given."
         ),
     )
     train_parser.add_argument(
@@ -7567,6 +8644,7 @@ Tips:
         action="store_true",
         help="Disable Unsloth even if available",
     )
+    _add_report_to_arg(train_parser)
     # F-002: resume hint — reuses the same run_id and updates the on-disk
     # history record in place. Accepts a partial run_id prefix.
     train_parser.add_argument(
@@ -7579,6 +8657,18 @@ Tips:
             "downstream queries (`backprop show-run`) see one continuous "
             "session instead of two."
         ),
+    )
+    # ui-v2 P1 (internal contract): when the web UI spawns training, it passes
+    # its job directory here; the child then mirrors progress/stop/checkpoint
+    # state into events.jsonl + control.json + job.json (backpropagate/
+    # job_events.py + ui_jobs.py). Hidden: not a supported operator surface,
+    # no handbook row — the flag only composes with `backprop ui`. Bridged in
+    # scripts/doc-drift-allow.toml.
+    train_parser.add_argument(
+        "--ui-run-dir",
+        default=None,
+        metavar="DIR",
+        help=argparse.SUPPRESS,
     )
     train_parser.set_defaults(func=cmd_train)
 
@@ -7628,6 +8718,32 @@ Tips:
         default="slao",
         help="Merge mode (default: slao)",
     )
+    # ui-v2 P3: the basic training knobs `train` already has. Defaults are None
+    # ("not set") so a plain multi-run keeps the MultiRunConfig / Trainer
+    # defaults byte-identically; they are forwarded only when given.
+    multi_parser.add_argument(
+        "--lr",
+        type=_positive_float,
+        default=None,
+        help=(
+            "Starting learning rate (must be > 0). Default: 2e-4. The sweep "
+            "still decays it across runs (linear, ending at a quarter of the "
+            "start, the default 2e-4 -> 5e-5 shape)."
+        ),
+    )
+    multi_parser.add_argument(
+        "--batch-size",
+        type=_auto_or_positive_int,
+        default=None,
+        help="Per-device batch size: 'auto' (default) or a positive integer",
+    )
+    multi_parser.add_argument(
+        "--lora-r",
+        type=_positive_int,
+        default=None,
+        help="LoRA rank (must be > 0). Default: the settings value (256).",
+    )
+    _add_p3_training_args(multi_parser, multi=True)
     # BRIDGE Wave 6b (v1.3): mirror of train_parser's five new LoRA /
     # training knobs so a multi-run session honors the same
     # DoRA / packing / init-strategy / preset / optimizer choices as a
@@ -7663,13 +8779,15 @@ Tips:
     )
     multi_parser.add_argument(
         "--lora-preset",
-        choices=["quality", "fast"],
-        default="quality",
+        choices=["auto", "quality", "balanced", "fast"],
+        default="auto",
         help=(
-            "LoRA configuration preset. 'quality' = rank 256 + all-linear "
-            "+ 10x LR (new v1.3 default, matches full fine-tuning per "
-            "Biderman 2024). 'fast' = rank 16 + q+v + 1x LR (v1.2 "
-            "defaults; smaller memory footprint)."
+            "LoRA shape. 'quality' = rank 256, alpha 512, every linear layer. "
+            "'balanced' = rank 64, alpha 128, every linear layer (a 7B model on "
+            "a 16 GB card). 'fast' = rank 16, alpha 32, q and v only. 'auto' "
+            "(default) uses the largest of the three that is estimated to fit "
+            "the GPU memory that is free, unless --lora-r, --lora-alpha or "
+            "--target-modules is given."
         ),
     )
     multi_parser.add_argument(
@@ -7863,6 +8981,7 @@ Tips:
         default="./output",
         help="Output directory (default: ./output)",
     )
+    _add_report_to_arg(multi_parser)
     # F-002: resume hint — when set, picks up the latest checkpoint for the
     # matching run_id (or partial prefix) and continues from the next run.
     multi_parser.add_argument(
@@ -7874,6 +8993,14 @@ Tips:
             "session re-uses the prior run_id and skips the runs that "
             "already completed."
         ),
+    )
+    # ui-v2 P2: hidden, same contract as `train --ui-run-dir` (the web UI's
+    # job runner passes it; not an operator surface).
+    multi_parser.add_argument(
+        "--ui-run-dir",
+        default=None,
+        metavar="DIR",
+        help=argparse.SUPPRESS,
     )
     multi_parser.set_defaults(func=cmd_multi_run)
 
@@ -8050,6 +9177,14 @@ Quantization tradeoffs (fastest -> smallest):
         "--hub-private",
         action="store_true",
         help="When pairing --push-to-hub, create the repo as private.",
+    )
+    # ui-v2 P2: hidden, same contract as `train --ui-run-dir` (the web UI's
+    # job runner passes it; not an operator surface).
+    export_parser.add_argument(
+        "--ui-run-dir",
+        default=None,
+        metavar="DIR",
+        help=argparse.SUPPRESS,
     )
     export_parser.set_defaults(func=cmd_export)
 
@@ -8539,7 +9674,8 @@ Quantization tradeoffs (fastest -> smallest):
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Local-only (loopback bind; no auth needed)
+  # Local-only (loopback bind). No --auth needed: a random per-launch
+  # token is generated and the full URL (with ?token=...) is printed.
   backprop ui --port 7862
 
   # LAN-reachable with HTTP basic auth (DNS-rebinding defense requires --auth)
@@ -8562,7 +9698,7 @@ Extend cloudflared timeout:   BACKPROPAGATE_CLOUDFLARED_TIMEOUT=60 backprop ui -
         "--port", "-p",
         type=_port_int,
         default=7862,
-        help="Port to run the server on (default: 7862; must be in range 1..65535)",
+        help="The one port the UI listens on (default: 7862; must be in range 1..65535)",
     )
     ui_parser.add_argument(
         "--host",
@@ -8592,8 +9728,8 @@ Extend cloudflared timeout:   BACKPROPAGATE_CLOUDFLARED_TIMEOUT=60 backprop ui -
         metavar="USER:PASS",
         help=(
             "Enable HTTP basic auth on the Reflex UI. Required when --share "
-            "or a non-loopback --host is passed. Credentials are forwarded "
-            "to the subprocess via BACKPROPAGATE_UI_AUTH. "
+            "or a non-loopback --host is passed. The subprocess receives "
+            "only a salted scrypt verifier, never the plaintext password. "
             "Username must not contain whitespace, colon, or control chars; "
             "password must not contain newlines or NUL. "
             "Safer alternatives for repeat invocations: --auth-file (mode "
@@ -8616,6 +9752,16 @@ Extend cloudflared timeout:   BACKPROPAGATE_CLOUDFLARED_TIMEOUT=60 backprop ui -
             "Mutex with --auth. On POSIX the file mode is checked and a "
             "warning fires if it's wider than 0600. Use "
             "`printf 'user:pass' > path && chmod 600 path` to create."
+        ),
+    )
+    ui_parser.add_argument(
+        "--open-browser",
+        action="store_true",
+        help=(
+            "Open the default browser at the banner URL (including the "
+            "per-launch ?token= link) once the server actually accepts "
+            "connections — polls the port, gives up after 3 min. The "
+            "Microsoft Store tile launcher uses this."
         ),
     )
     ui_parser.set_defaults(func=cmd_ui)
@@ -8744,6 +9890,57 @@ Extend cloudflared timeout:   BACKPROPAGATE_CLOUDFLARED_TIMEOUT=60 backprop ui -
             "Estimate the FSDP2 CPU-offload full-FT path: params + optimizer "
             "spill to host RAM (reported as host_ram) so the GPU total drops "
             "to the working set + activations. mode='full' only."
+        ),
+    )
+    estimate_vram_parser.add_argument(
+        "--no-4bit",
+        action="store_true",
+        help=(
+            "Estimate with an unquantized (16-bit) base model instead of the "
+            "default 4-bit nf4 QLoRA base, matching `backprop train --no-4bit`. "
+            "Also triggers the per-config estimate. Adds quantize_base to the "
+            "--json output."
+        ),
+    )
+    estimate_vram_parser.add_argument(
+        "--target-modules",
+        default=None,
+        metavar="TEXT",
+        help=(
+            "LoRA target modules for the per-config estimate: comma-separated "
+            "names (e.g. q_proj,v_proj) or all-linear (the default), matching "
+            "`backprop train --target-modules`. Sizes the adapter."
+        ),
+    )
+    estimate_vram_parser.add_argument(
+        "--calibrate",
+        action="store_true",
+        help=(
+            "Measure this model's training memory on the GPU that is running: "
+            "a few very short real training probes (batch 1-2, up to 1,024 "
+            "tokens), each run only if it is predicted to fit, with the "
+            "process capped below the free VRAM. The result is stored per GPU "
+            "and model and used by later estimates. Uses --mode and --no-4bit."
+        ),
+    )
+    estimate_vram_parser.add_argument(
+        "--no-calibration",
+        action="store_true",
+        help=(
+            "Ignore a stored measurement for this model and use the built-in "
+            "formula. (--vram-gb does this too: a measurement belongs to the "
+            "GPU it was made on.)"
+        ),
+    )
+    estimate_vram_parser.add_argument("--ui-run-dir", default=None, help=argparse.SUPPRESS)
+    estimate_vram_parser.add_argument(
+        "--no-gradient-checkpointing",
+        action="store_true",
+        help=(
+            "Estimate LoRA activations without gradient checkpointing (every "
+            "layer's activations kept), matching `backprop train "
+            "--no-gradient-checkpointing`. Ignored with --mode=full, which "
+            "always checkpoints."
         ),
     )
     estimate_vram_parser.add_argument(
@@ -8901,6 +10098,29 @@ RUNTIME_EVAL_GATE_REGRESSED in the structured log.
             "noise band (repeatable), on top of the held-out-loss floor. One "
             f"of: {', '.join(EVAL_METRIC_CHOICES)}. Requires --references + "
             "--gate-against."
+        ),
+    )
+    eval_parser.add_argument(
+        "--allow-code-exec",
+        dest="allow_code_exec",
+        action="store_true",
+        default=False,
+        help=(
+            "Allow the pass_rate metric to execute model-generated code on "
+            "this machine (a child process with a timeout and resource "
+            "limits, but NOT a sandbox). Without it, --metric pass_rate is "
+            "refused. Env alternative: BACKPROPAGATE_ALLOW_CODE_EVAL=1."
+        ),
+    )
+    eval_parser.add_argument(
+        "--code-exec-timeout",
+        dest="code_exec_timeout",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help=(
+            "Per-sample wall-clock timeout for pass_rate code execution "
+            "(default: 10). A sample that exceeds it is killed and scores 0."
         ),
     )
     eval_parser.add_argument(
@@ -9339,6 +10559,62 @@ UNMERGED adapter-on-base path (the adapter shelf) use `backprop export
         return EXIT_USER_ERROR
 
     ollama_parser.set_defaults(func=_ollama_no_subcommand)
+
+    # -------------------------------------------------------------------------
+    # COLAB SUBCOMMAND (Google Colab Compute Units T4 / 2x T4 sharding)
+    # -------------------------------------------------------------------------
+    colab_parser = subparsers.add_parser(
+        "colab",
+        help="Plan, run, or merge sharded QLoRA fine-tuning on Google Colab Compute Units (T4 fp16 / 2x T4)",
+        description=(
+            "Generate colab-runner >= 0.4.0 shard workspaces and delegate execution to "
+            "Google Colab GPUs (defaults to T4 16GB fp16 with 2x T4 horizontal sharding)."
+        ),
+        parents=[_common],
+    )
+    colab_sub = colab_parser.add_subparsers(dest="colab_command", help="Colab sharding commands")
+
+    colab_plan = colab_sub.add_parser("plan", help="Generate a $0.00 T4 / 2x T4 Colab shard workspace", parents=[_common])
+    colab_plan.add_argument("--model", required=True, help="Base HuggingFace model ID")
+    colab_plan.add_argument("--data", "--dataset", dest="dataset", required=True, help="Dataset ID or path")
+    colab_plan.add_argument("--out", "-o", required=True, help="Output directory for colab-window.toml + jobs.json")
+    colab_plan.add_argument("--seeds", default="42,43", help="Comma-separated training seeds to shard (default: 42,43)")
+    colab_plan.add_argument("--card", default="T4", help="Colab accelerator (T4 default, L4, A100, G4, CPU)")
+    colab_plan.add_argument("--shape", default=None, help="VM memory shape (standard|high-mem; auto-guarded on L4/G4)")
+    colab_plan.add_argument("--shards", type=int, default=None, help="Horizontal shard count (default: min(len(seeds), pool_ceiling))")
+    colab_plan.add_argument("--workers", type=int, default=None, help="Concurrent Colab VMs (default: card pool ceiling)")
+    colab_plan.add_argument("--cap", type=float, default=4.0, help="Hard total Compute Unit cap across all shards (default: 4.0)")
+    colab_plan.add_argument("--max-rate", dest="max_rate", type=float, default=None, help="Launch-time max CU/hr rate ceiling")
+    colab_plan.add_argument("--wall-s", dest="wall_s", type=int, default=3600, help="Hard wall-clock limit per shard in seconds")
+    colab_plan.add_argument("--steps", type=int, default=100, help="Training steps per job (default: 100)")
+    colab_plan.add_argument("--lora-r", dest="lora_r", type=int, default=16, help="LoRA rank (default: 16)")
+    colab_plan.set_defaults(func=cmd_colab_plan)
+
+    colab_run = colab_sub.add_parser("run", help="Run a Colab shard workspace via colab-runner shard run", parents=[_common])
+    colab_run.add_argument("--out", "-o", required=True, help="Workspace directory containing colab-window.toml")
+    colab_run.add_argument("--spec", default=None, help="Explicit path to colab-window.toml")
+    colab_run.add_argument("--card", default="T4", help="Colab accelerator (default: T4)")
+    colab_run.add_argument("--shape", default=None, help="VM memory shape (standard|high-mem)")
+    colab_run.add_argument("--shards", type=int, default=2, help="Number of shards (default: 2)")
+    colab_run.add_argument("--workers", type=int, default=None, help="Concurrent Colab VMs")
+    colab_run.add_argument("--cap", type=float, default=4.0, help="Hard total Compute Unit cap")
+    colab_run.add_argument("--max-rate", dest="max_rate", type=float, default=None, help="Launch-time max CU/hr rate ceiling")
+    colab_run.add_argument("--wall-s", dest="wall_s", type=int, default=None, help="Wall-clock cap in seconds")
+    colab_run.add_argument("--dry", action="store_true", help="Validate plan without provisioning Colab VMs ($0.00)")
+    colab_run.add_argument("--local-cpu", dest="local_cpu", action="store_true", help="Run shard workers locally on CPU ($0.00)")
+    colab_run.add_argument("--resume", action="store_true", help="Resume incomplete shards")
+    colab_run.set_defaults(func=cmd_colab_run)
+
+    colab_merge = colab_sub.add_parser("merge", help="Merge shard_output.jsonl files from completed shards", parents=[_common])
+    colab_merge.add_argument("--out", "-o", required=True, help="Workspace or shards directory")
+    colab_merge.add_argument("--merged-out", dest="merged_out", default=None, help="Destination JSONL path")
+    colab_merge.set_defaults(func=cmd_colab_merge)
+
+    def _colab_no_subcommand(args: argparse.Namespace) -> int:  # noqa: ARG001
+        colab_parser.print_help(sys.stderr)
+        return EXIT_USER_ERROR
+
+    colab_parser.set_defaults(func=_colab_no_subcommand)
 
     return parser
 

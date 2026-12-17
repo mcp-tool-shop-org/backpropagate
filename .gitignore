@@ -132,3 +132,9 @@ site/node_modules/
 site/dist/
 .polyglot-cache.json
 .web/
+.states/
+reflex.lock/
+uploaded_files/
+
+# compose.yaml UI credential (user:password); never commit
+ui-auth.txt

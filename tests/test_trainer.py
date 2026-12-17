@@ -2386,6 +2386,14 @@ class TestHfTransientRetryStatusCodeFilter:
 class TestReportToResolution:
     """Trainer._resolve_report_to behaviour for F-005 (W&B/TB/MLflow wiring)."""
 
+    @pytest.fixture(autouse=True)
+    def wandb_logged_in(self, monkeypatch):
+        """These tests cover tracker selection, so W&B counts as logged in.
+
+        The no-credentials paths live in tests/test_report_to_wandb_gate.py.
+        """
+        monkeypatch.setenv("WANDB_API_KEY", "x" * 40)
+
     @pytest.fixture
     def trainer(self):
         from backpropagate.trainer import Trainer
@@ -4324,10 +4332,7 @@ class TestOrpoTrlImportGuard:
 
         from backpropagate import trainer as trainer_mod
 
-        try:
-            import tomllib
-        except ModuleNotFoundError:  # Python 3.10 — pytest depends on tomli
-            import tomli as tomllib
+        import tomllib
 
         pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
         deps = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"][
@@ -4349,6 +4354,19 @@ class TestOrpoTrlImportGuard:
         for bad in ("1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.5.1"):
             assert bad not in spec, bad
         for good in ("0.18.0", "0.24.0", "0.27.2", "1.0.0", "1.6.0", "1.13.0"):
+            assert good in spec, good
+
+    def test_supported_spec_excludes_triton_only_trl(self):
+        """trl 1.15.0 runs every SFT loss through a Triton-only kernel, so
+        training fails on CPU (huggingface/trl#7659). Only that release is
+        excluded: 1.14.x before it and the fixed release after it resolve."""
+        from packaging.specifiers import SpecifierSet
+
+        from backpropagate import trainer as trainer_mod
+
+        spec = SpecifierSet(trainer_mod._TRL_SUPPORTED_SPEC)
+        assert "1.15.0" not in spec
+        for good in ("1.14.2", "1.15.1", "1.16.0"):
             assert good in spec, good
 
     def test_orpo_config_import_success_still_builds(self):

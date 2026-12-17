@@ -175,7 +175,7 @@ jobs:
       - name: Publish to PyPI (attempt 1)
         id: publish-attempt-1
         continue-on-error: true
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33  # v1.14.2
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           # --skip-existing on the action side makes the publish idempotent
           # if a previous attempt partially-uploaded one wheel — twine
@@ -198,7 +198,7 @@ jobs:
 
       - name: Publish to PyPI (attempt 2 — twine fallback)
         if: steps.publish-attempt-1.outcome == 'failure'
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33  # v1.14.2
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           skip-existing: true
           verbose: true
@@ -226,10 +226,9 @@ jobs:
           cd dist
           echo "${HASHES}" | base64 -d | sha256sum --check --strict
 
-      # The Release already exists: release.yml creates it and this workflow
-      # runs after it (workflow_run), or a person cut it by hand (release:
-      # published). --clobber makes a re-run replace its own files and nothing
-      # else: no other asset on the Release is touched.
+      # The Release exists as a draft (created by release.yml) or already
+      # published (manual release: published). Only upload to a draft release
+      # so immutable releases are never mutated after publication.
       - name: Upload to the Release
         shell: bash
         env:
@@ -237,7 +236,15 @@ jobs:
           TAG: ${{ needs.build.outputs.tag }}
         run: |
           set -euo pipefail
-          gh release upload "${TAG}" dist/* --clobber --repo "${GITHUB_REPOSITORY}"
+          IS_DRAFT="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq '.isDraft' 2>/dev/null || echo 'missing')"
+          if [ "${IS_DRAFT}" = "true" ]; then
+            gh release upload "${TAG}" dist/* --clobber --repo "${GITHUB_REPOSITORY}"
+          elif [ "${IS_DRAFT}" = "false" ]; then
+            echo "::notice::Immutable release ${TAG} is already published; skipping dist upload."
+          else
+            echo "::error::GitHub Release ${TAG} not found."
+            exit 1
+          fi
 
   # SLSA Build L3 provenance for dist/*, from the slsa-github-generator generic
   # generator. It signs with this run's OIDC identity (Sigstore), records the
@@ -274,6 +281,7 @@ jobs:
       base64-subjects: ${{ needs.build.outputs.hashes }}
       upload-assets: true
       upload-tag-name: ${{ needs.build.outputs.tag }}
+      draft-release: true
       continue-on-error: true
 
   provenance-status:
@@ -337,17 +345,24 @@ jobs:
       - name: Resolve release version
         id: ver
         shell: bash
+        env:
+          # Through env, never interpolated into the script: head_branch is a
+          # ref name, and a ref name may carry shell syntax.
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_RUN_REF: ${{ github.event.workflow_run.head_branch }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          case "${{ github.event_name }}" in
-            workflow_run) REF="${{ github.event.workflow_run.head_branch }}";;
-            release)      REF="${{ github.event.release.tag_name }}";;
-            *)            REF="${{ inputs.tag }}";;   # workflow_dispatch backfill
+          case "${EVENT_NAME}" in
+            workflow_run) REF="${WORKFLOW_RUN_REF}";;
+            release)      REF="${RELEASE_TAG}";;
+            *)            REF="${INPUT_TAG}";;   # workflow_dispatch backfill
           esac
           V="${REF#v}"
           echo "version=${V}" >> "$GITHUB_OUTPUT"
           echo "major_minor=$(echo "$V" | cut -d. -f1-2)" >> "$GITHUB_OUTPUT"
-          echo "resolved=${V} (event=${{ github.event_name }} ref=${REF})"
+          echo "resolved=${V} (event=${EVENT_NAME} ref=${REF})"
 
       - name: Extract metadata
         id: meta
@@ -381,3 +396,29 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           provenance: true
           sbom: true
+
+  publish-release:
+    name: Seal immutable GitHub Release
+    needs: [build, publish-pypi, attach-dist, provenance-status, docker]
+    if: ${{ !cancelled() && needs.build.outputs.tag != '' && needs.publish-pypi.result == 'success' && needs.attach-dist.result == 'success' && needs.docker.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish draft GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          IS_DRAFT="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq '.isDraft' 2>/dev/null || echo 'missing')"
+          if [ "${IS_DRAFT}" = "true" ]; then
+            gh release edit "${TAG}" --draft=false --repo "${GITHUB_REPOSITORY}"
+            echo "Published and sealed immutable release ${TAG}."
+          elif [ "${IS_DRAFT}" = "false" ]; then
+            echo "Release ${TAG} is already published."
+          else
+            echo "::error::GitHub Release ${TAG} not found."
+            exit 1
+          fi

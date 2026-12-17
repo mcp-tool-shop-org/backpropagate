@@ -71,88 +71,112 @@
   ],
   "changes": {
     "fileCounts": {
-      "added": 205,
-      "changed": 7,
-      "moved": 13,
-      "parts": 6,
-      "removed": 0
+      "added": 0,
+      "assigned": 0,
+      "changed": 1,
+      "moved": 0,
+      "parts": 1,
+      "removed": 1,
+      "unassigned": 0
     },
     "items": [
       {
-        "kind": "import-added",
-        "sentence": "fuzz now imports backpropagate.",
-        "subjects": [
-          "fuzz",
-          "backpropagate"
-        ]
-      },
-      {
-        "kind": "import-added",
-        "sentence": "tests now imports fuzz.",
-        "subjects": [
-          "tests",
-          "fuzz"
-        ]
-      },
-      {
-        "kind": "door",
-        "sentence": "Fuzz (.github/workflows/fuzz.yml) is a new door. It starts by hand. It runs no file this map can see.",
-        "subjects": [
-          ".github/workflows/fuzz.yml"
-        ]
-      },
-      {
-        "kind": "landing",
-        "sentence": ".github/workflows/fuzz.yml is now read by tests/test_fuzz_harnesses.py.",
-        "subjects": [
-          ".github/workflows/fuzz.yml",
-          "tests/test_fuzz_harnesses.py"
-        ]
-      },
-      {
-        "kind": "landing",
-        "sentence": "requirements/fuzz.txt is now read by .github/workflows/fuzz.yml and tests/test_fuzz_harnesses.py.",
-        "subjects": [
-          "requirements/fuzz.txt",
-          ".github/workflows/fuzz.yml",
-          "tests/test_fuzz_harnesses.py"
-        ]
-      },
-      {
-        "kind": "part",
-        "sentence": "fuzz is a new part, drawn from `fuzz/**`.",
-        "subjects": [
-          "fuzz"
-        ]
-      },
-      {
-        "kind": "part",
-        "sentence": "requirements is a new part, drawn from `requirements/**`.",
-        "subjects": [
-          "requirements"
-        ]
-      },
-      {
         "kind": "counts",
-        "sentence": "205 files added, 13 moved and 7 changed content, across 6 parts.",
+        "sentence": "Nothing structural changed since 2026-12-07; 1 file removed and 1 changed content.",
         "subjects": []
       }
     ],
     "since": {
-      "commit": "9bf15fd7a8dc5d2e0047968403079f23ba124690",
-      "generatedAt": "2026-10-01T06:12:29.884Z"
+      "commit": "232939fdd3131f5848bd8b616e8c81eefda5c763",
+      "generatedAt": "2026-12-07T13:21:44.686Z"
     },
-    "unchanged": false
+    "unchanged": true
   },
-  "changesTogether": [],
-  "changesTogetherNote": [
-    "1 file changed together with its own test, as expected.",
-    "Window: 180 days; a pair counts from 10 shared commits, since 21 source files reach 10 revisions; the floor falls to 3 when fewer than 20 do."
+  "changesTogether": [
+    {
+      "a": "backpropagate/ui_app/pages/models.py",
+      "b": "backpropagate/ui_app/pages/train.py",
+      "either": 6,
+      "partLabels": [
+        "backpropagate",
+        "backpropagate"
+      ],
+      "parts": [
+        "backpropagate",
+        "backpropagate"
+      ],
+      "relation": "inside",
+      "shared": 4
+    },
+    {
+      "a": "backpropagate/ui_app/pages/export.py",
+      "b": "backpropagate/ui_app/pages/models.py",
+      "either": 7,
+      "partLabels": [
+        "backpropagate",
+        "backpropagate"
+      ],
+      "parts": [
+        "backpropagate",
+        "backpropagate"
+      ],
+      "relation": "inside",
+      "shared": 4
+    },
+    {
+      "a": "backpropagate/ui_app/pages/models.py",
+      "b": "backpropagate/ui_app/pages/run_detail.py",
+      "either": 7,
+      "partLabels": [
+        "backpropagate",
+        "backpropagate"
+      ],
+      "parts": [
+        "backpropagate",
+        "backpropagate"
+      ],
+      "relation": "inside",
+      "shared": 4
+    },
+    {
+      "a": "backpropagate/ui_app/pages/run_detail.py",
+      "b": "backpropagate/ui_app/pages/train.py",
+      "either": 7,
+      "partLabels": [
+        "backpropagate",
+        "backpropagate"
+      ],
+      "parts": [
+        "backpropagate",
+        "backpropagate"
+      ],
+      "relation": "inside",
+      "shared": 4
+    },
+    {
+      "a": "backpropagate/ui_app/pages/train.py",
+      "b": "tests/test_ui_cov_pages.py",
+      "either": 7,
+      "partLabels": [
+        "backpropagate",
+        "tests"
+      ],
+      "parts": [
+        "backpropagate",
+        "tests"
+      ],
+      "relation": "b-imports-a",
+      "shared": 4
+    }
   ],
-  "changesTogetherWithTests": 1,
-  "commit": "9d35807a7524916906dc57748edc3b698d324139",
+  "changesTogetherNote": [
+    "Confidence is low: fewer than 20 source files reach 10 revisions in the window.",
+    "Window: 180 days; a pair counts from 3 shared commits, since 5 source files reach 10 revisions; the floor rises to 10 when 25 do."
+  ],
+  "changesTogetherWithTests": 0,
+  "commit": "60bc34a9f12dd7658d03cf8cd3a4788e0f508192",
   "defaultBranch": "main",
-  "derived": "13 parts, mostly Python (214 files), shell (11), Astro (2), CSS (2), JavaScript (2) and TypeScript (2). Work enters through 13 doors; the busiest is CI, which reaches 6 parts. It publishes to npm and PyPI, and a container image. It deploys a site to GitHub Pages. People run backprop and backpropagate.",
+  "derived": "13 parts, mostly Python (273 files), shell (11), Astro (2), CSS (2), JavaScript (2) and TypeScript (2). Work enters through 13 doors; the busiest is CI, which reaches 6 parts. It publishes to npm and PyPI, and a container image. It deploys a site to GitHub Pages. People run backprop and backpropagate.",
   "doors": [
     {
       "checks": [
@@ -169,6 +193,7 @@
       "packs": [
         "LICENSE",
         "README.md",
+        "docker/fetch_bun.py",
         "pyproject.toml",
         "uv.lock"
       ],
@@ -177,7 +202,7 @@
         {
           "boundary": "backpropagate",
           "depth": 0,
-          "files": 53
+          "files": 68
         },
         {
           "boundary": "requirements",
@@ -192,12 +217,12 @@
         {
           "boundary": "scripts",
           "depth": 0,
-          "files": 2
+          "files": 4
         },
         {
           "boundary": "tests",
           "depth": 0,
-          "files": 146
+          "files": 187
         },
         {
           "boundary": "fuzz",
@@ -215,7 +240,7 @@
       "runsMore": 1,
       "sends": [
         "uploads coverage to Codecov",
-        "scans code with CodeQL"
+        "uploads a SARIF report to code scanning"
       ],
       "stages": [],
       "triggers": [
@@ -239,6 +264,7 @@
       "packs": [
         "LICENSE",
         "README.md",
+        "docker/fetch_bun.py",
         "pyproject.toml",
         "uv.lock"
       ],
@@ -247,7 +273,7 @@
         {
           "boundary": "backpropagate",
           "depth": 0,
-          "files": 53
+          "files": 68
         },
         {
           "boundary": "requirements",
@@ -333,7 +359,7 @@
         {
           "boundary": "backpropagate",
           "depth": 1,
-          "files": 20
+          "files": 21
         }
       ],
       "runs": [
@@ -388,7 +414,6 @@
       "landings": [],
       "name": "Mutation testing (mutmut)",
       "pushes": false,
-      "pushesForReview": true,
       "reach": [
         {
           "boundary": "scripts",
@@ -401,12 +426,8 @@
       ],
       "runsCount": 1,
       "runsMore": 0,
-      "sends": [
-        "opens a pull request"
-      ],
-      "stages": [
-        ".github/mutmut-baseline.txt"
-      ],
+      "sends": [],
+      "stages": [],
       "triggers": [
         "by hand"
       ]
@@ -424,7 +445,7 @@
         {
           "boundary": "site",
           "depth": 0,
-          "files": 6
+          "files": 7
         }
       ],
       "runs": [
@@ -455,7 +476,7 @@
         {
           "boundary": "backpropagate",
           "depth": 0,
-          "files": 22
+          "files": 28
         }
       ],
       "runs": [
@@ -505,7 +526,7 @@
       "runsCount": 0,
       "runsMore": 0,
       "sends": [
-        "scans code with CodeQL"
+        "uploads a SARIF report to code scanning"
       ],
       "stages": [],
       "triggers": [
@@ -529,7 +550,7 @@
         {
           "boundary": "backpropagate",
           "depth": 0,
-          "files": 22
+          "files": 28
         }
       ],
       "runs": [
@@ -581,7 +602,7 @@
         {
           "boundary": "backpropagate",
           "depth": 0,
-          "files": 22
+          "files": 28
         }
       ],
       "runs": [
@@ -609,7 +630,7 @@
       "to": "backpropagate"
     }
   ],
-  "engine": "1.24.0",
+  "engine": "1.28.0",
   "generated": [
     {
       "place": "CITATION.cff",
@@ -618,17 +639,20 @@
       ]
     }
   ],
-  "generatedAt": "2026-10-01T06:30:06.085Z",
+  "generatedAt": "2026-12-07T18:16:48.944Z",
   "limits": [
     "56 import sites name a declared dependency that shares its name with a local module (datasets); they are read as the dependency, which is not in this repository.",
-    "14 imports could not be resolved: `backpropagate/trainer.py` imports a path built at run time; `tests/test_fp8_smoke.py` imports a path built at run time; `tests/test_full_ft_offload_smoke.py` imports a path built at run time; and 11 more.",
-    "8 writes and 10 reads use paths built at run time and are not named here.",
-    "31 writes and 64 reads go to a path their caller passes, not to this repository.",
-    "3 writes go to a temporary directory, not to this repository.",
+    "16 imports could not be resolved: `backpropagate/trainer.py` imports a path built at run time; `tests/test_fp8_smoke.py` imports a path built at run time; `tests/test_full_ft_offload_smoke.py` imports a path built at run time; and 13 more.",
+    "13 writes and 19 reads use paths built at run time and are not named here.",
+    "50 writes and 107 reads go to a path their caller passes, not to this repository.",
+    "5 writes and 4 reads go to the home directory (.backpropagate/, .cache/ and AppData/), not to this repository.",
+    "4 writes go to a temporary directory, not to this repository.",
+    "2 reads go to the directory the command is run in, not to this repository.",
     "1 write goes to the home directory (AppData/, Library/ and backpropagate/) or a path its caller passes, not to this repository.",
-    "1 read goes to the directory the command is run in, not to this repository.",
-    "1 read goes to the home directory (.cache/), not to this repository.",
-    "There is a compose.yaml that no workflow runs; what deploys from it does so from outside this repository, and is not on this page."
+    "1 write goes to a temporary directory or a path its caller passes, not to this repository.",
+    "There is a compose.yaml that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.",
+    "1 file belongs to no part: docker/fetch_bun.py.",
+    "Statistics confidence is low: fewer than 20 source files reach 10 revisions in the window."
   ],
   "mainDoor": ".github/workflows/ci.yml",
   "partLabels": {
@@ -676,13 +700,14 @@
   ],
   "summary": null,
   "summaryFrom": null,
-  "testFiles": 149,
+  "testFiles": 190,
   "testedBy": {
-    "backpropagate": 136,
+    "backpropagate": 177,
     "bin": 0,
-    "scripts": 2
+    "scripts": 3
   },
-  "unnamedWrites": 8,
+  "testedCodeParts": 3,
+  "unnamedWrites": 13,
   "unread": [],
   "unreadFiles": 0,
   "unreadNote": [],

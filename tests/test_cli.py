@@ -58,17 +58,12 @@ class TestParser:
         assert args.samples is None
         assert args.batch_size == "auto"
         assert args.lr == 2e-4
-        # v1.3 BACKEND-1 contract: 'quality' preset default. Was 16 in
-        # v1.2.x; --lora-preset=fast reverts to rank 16. Pinning here so
-        # the CLI parser default cannot silently re-diverge from config.py
-        # (TESTS-A-006 v1.5 sweep tracks any UI/CLI lora_r divergence).
-        assert args.lora_r == 256, (
-            f"CLI parser default for --lora-r drifted from v1.3 BACKEND-1 "
-            f"'quality' contract: expected 256, got {args.lora_r}. If you "
-            f"are intentionally reverting the default, also update "
-            f"backpropagate/config.py ModelConfig + handbook/lora_presets.md "
-            f"and remove the LoraConfig 'quality' preset alias."
-        )
+        # The rank comes from the LoRA preset, and the default preset is
+        # "auto": the largest of quality / balanced / fast that fits the GPU
+        # (trainer.resolve_lora_shape). The parser therefore has no rank of
+        # its own; quality (rank 256) is still what a roomy card gets.
+        assert args.lora_r is None
+        assert args.lora_preset == "auto"
         assert args.output == "./output"
         assert args.no_unsloth is False
 
@@ -552,9 +547,10 @@ class TestCmdInfoErrorCodes:
 
         The pre-fix hint pointed at the legacy ``backpropagate.launch()``
         Python API which was removed in v1.1.0. The corrected v1.3 hint
-        must reference ``--auth user:pass`` (the CLI surface) +
-        ``BACKPROPAGATE_UI_AUTH`` (the env-var surface) since those are
-        the two actually-supported auth-supply mechanisms in v1.2.0+.
+        must reference ``--auth user:pass`` (the CLI surface). Since 1.8.1 the
+        shell-history-safe route it names is ``--auth-file``: ``backprop ui``
+        strips an ambient ``BACKPROPAGATE_UI_AUTH``, so recommending that
+        variable sent people to a launch without their credential.
         """
         from backpropagate.exceptions import ERROR_CODES
 
@@ -568,9 +564,13 @@ class TestCmdInfoErrorCodes:
             f"the legacy backpropagate.launch() Python API which was removed "
             f"in v1.1.0."
         )
-        assert "BACKPROPAGATE_UI_AUTH" in hint, (
-            f"INPUT_AUTH_REQUIRED hint should reference BACKPROPAGATE_UI_AUTH "
-            f"(the env-var surface). Current hint: {hint!r}."
+        assert "--auth-file" in hint, (
+            f"INPUT_AUTH_REQUIRED hint should reference --auth-file (the "
+            f"shell-history-safe surface). Current hint: {hint!r}."
+        )
+        assert "BACKPROPAGATE_UI_AUTH=" not in hint, (
+            f"INPUT_AUTH_REQUIRED hint must not recommend BACKPROPAGATE_UI_AUTH: "
+            f"backprop ui strips it. Current hint: {hint!r}."
         )
         # The hint must NOT mention the deleted legacy API.
         assert "launch(" not in hint and "backpropagate.launch" not in hint, (

@@ -25,22 +25,72 @@ scan, per 2026-05-22 verification). The setters route through module-level
 from __future__ import annotations
 
 import math
+import os
 import re
 import tempfile
+import threading
+from datetime import UTC
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import reflex as rx
 
+if TYPE_CHECKING:
+    from reflex.event import EventType
+
+    from .dataset_prep import DatasetSummary
+
+# Hub tokens typed into the Export page, by browser session. Process memory
+# only, on purpose: see the comment on ``ExportState.hub_token_set``.
+_HUB_TOKENS: dict[str, str] = {}
+_HUB_TOKENS_LOCK = threading.Lock()
+_HUB_TOKENS_MAX = 32
+
+
+def _hub_token_put(session: str, token: str) -> None:
+    """Remember (or, with an empty ``token``, forget) one session's token."""
+    with _HUB_TOKENS_LOCK:
+        _HUB_TOKENS.pop(session, None)
+        if not token:
+            return
+        while len(_HUB_TOKENS) >= _HUB_TOKENS_MAX:
+            # Oldest first: abandoned sessions must not pile up for the
+            # lifetime of a shared server.
+            _HUB_TOKENS.pop(next(iter(_HUB_TOKENS)))
+        _HUB_TOKENS[session] = token
+
+
+def _hub_token_get(session: str) -> str:
+    with _HUB_TOKENS_LOCK:
+        return _HUB_TOKENS.get(session, "")
+
+
 # Shared literal types — referenced across multiple State classes.
-RunState = Literal["idle", "loading", "active", "paused", "done", "error"]
+RunState = Literal["idle", "loading", "active", "paused", "done", "stopped", "error"]
 Theme = Literal["dark", "light"]
 ActiveSurface = Literal["train", "multi-run", "export", "dataset"]
 ExportFormat = Literal["lora", "merged", "gguf"]
 Quantization = Literal["4-bit", "8-bit", "16-bit"]
-MergeMode = Literal["slao", "weighted", "ties"]
-GgufQuant = Literal["q2_K", "q3_K_M", "q4_K_M", "q5_K_M", "q6_K", "q8_0"]
+# ui-v2 P3: the training mode picker. qlora = LoRA on a 4-bit base (the CLI
+# default), lora = LoRA on a 16-bit base (--no-4bit), full = --mode full.
+TrainMode = Literal["qlora", "lora", "full"]
+Method = Literal["sft", "orpo", "simpo", "kto"]
+# ui-v2 P2: exactly what the multi-run job maps to CLI flags
+# (slao | simple -> --merge-mode; ties -> --merge-mode slao --merge-strategy ties).
+MergeMode = Literal["slao", "simple", "ties"]
+# ui-v2 P2: exactly `backprop export --quantization` choices.
+GgufQuant = Literal["f16", "q8_0", "q5_k_m", "q4_k_m", "q4_0", "q2_k"]
 DatasetFormatHint = Literal["auto", "sharegpt", "alpaca", "openai", "jsonl"]
+# How a detected layout is named on the Dataset page (``DatasetFormat`` values).
+_FORMAT_NAMES = {
+    "sharegpt": "ShareGPT",
+    "alpaca": "Alpaca",
+    "openai": "OpenAI",
+    "chatml": "ChatML",
+    "raw_text": "Plain text",
+    "preference": "Preference pairs",
+    "kto": "Feedback (KTO)",
+}
 
 # Constants for the setters' clamps. Centralised so an operator can read the
 # bounds in one place — they also appear in the operator-facing error strings.
@@ -49,7 +99,8 @@ _LR_MIN, _LR_MAX = 1e-7, 1.0
 _LORA_R_MIN, _LORA_R_MAX = 1, 256
 _LORA_ALPHA_MIN, _LORA_ALPHA_MAX = 1, 512
 _LORA_DROPOUT_MIN, _LORA_DROPOUT_MAX = 0.0, 1.0
-_GPU_TEMP_MIN, _GPU_TEMP_MAX = 40, 110
+_GPU_TEMP_MIN, _GPU_TEMP_MAX = 50, 105  # the CLI's --gpu-max-temp range
+_METHOD_PARAM_MAX = 100.0
 _NUM_RUNS_MIN, _NUM_RUNS_MAX = 1, 100
 _SAMPLES_PER_RUN_MIN, _SAMPLES_PER_RUN_MAX = 1, 1_000_000
 _TOKENS_MIN, _TOKENS_MAX = 0, 1_000_000
@@ -57,26 +108,199 @@ _TOKENS_MIN, _TOKENS_MAX = 0, 1_000_000
 # Comma-separated identifier list (LoRA target modules). The character set is
 # strict on purpose — anything outside it cannot resolve to a real attention
 # module name and the only reason to type it is mistake or injection probe.
-_TARGET_MODULES_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_,\s]*$")
+_TARGET_MODULES_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.,\s]*$")
 
 # W&B run name: same shape that wandb itself accepts.
 _WANDB_RUN_NAME_RE = re.compile(r"^[A-Za-z0-9._\-]+$")
 
-# CLIUI-B-001 (Stage C UI honesty floor): the Train / Multi-run / Export Start
-# buttons do NOT drive training from the browser yet — the live background-task
-# hookup is CLIUI-B-002, deferred to the feature pass. Rather than fake a
-# loading spinner that implies a run is underway (the pre-fix stub behaviour,
-# which the README's "train from the UI" claim made actively misleading), the
-# Start handlers surface one of these notices pointing the operator at the
-# shell command that DOES work today. The ``{cmd}`` is the relevant subcommand
-# so each surface names its own CLI path.
-_CLI_NOTICE_TEMPLATE = (
-    "Starting a run from the web UI ships in a future release — "
-    "run `{cmd}` from the shell for now."
-)
-_CLI_NOTICE_TRAIN = _CLI_NOTICE_TEMPLATE.format(cmd="backprop train")
-_CLI_NOTICE_MULTI_RUN = _CLI_NOTICE_TEMPLATE.format(cmd="backprop multi-run")
-_CLI_NOTICE_EXPORT = _CLI_NOTICE_TEMPLATE.format(cmd="backprop export")
+
+
+def _ts_now() -> str:
+    """HH:MM:SS for event-log rows, in local time like the Runs page.
+
+    It was UTC, so the Events panel read hours away from the clock on the
+    wall and from the "started" column next to it.
+    """
+    import datetime as _dt
+
+    return _dt.datetime.now().strftime("%H:%M:%S")
+
+
+def _file_name(path: str) -> str:
+    """The last part of a path, whichever slash it uses."""
+    return re.split(r"[\\/]", (path or "").strip().rstrip("\\/"))[-1]
+
+
+def _merge_job_history_rows(
+    rows: list[dict], history_dir: object, *, status: str | None, limit: int
+) -> list[dict]:
+    """Merge per-job histories into the root run-history rows.
+
+    UI-spawned training (JobManager) writes its run history to
+    ``<ui-output>/jobs/<run_id>/output/run_history.json`` — a tree the root
+    RunHistoryManager never reads, so UI-driven runs were invisible on the
+    Runs page even after two successful trainings (ui-v2 P1 fix round).
+    De-dupes by run_id, re-applies the status filter to the job entries,
+    sorts by ``started_at`` descending, and re-trims to ``limit``.
+    """
+    import json as _json
+    from pathlib import Path as _Path
+
+    def _sort_trim(all_rows: list[dict]) -> list[dict]:
+        all_rows.sort(key=lambda r: str(r.get("started_at") or ""), reverse=True)
+        return all_rows[:limit]
+
+    seen = {str(r.get("run_id") or "") for r in rows}
+    merged = list(rows)
+    jobs_root = _Path(str(history_dir)) / "jobs"
+    if not jobs_root.is_dir():
+        return _sort_trim(merged)
+    for hist in sorted(jobs_root.glob("*/output/run_history.json")):
+        try:
+            data = _json.loads(hist.read_text(encoding="utf-8"))
+        except (OSError, _json.JSONDecodeError):
+            continue
+        entries = data.get("runs") if isinstance(data, dict) else data
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            rid = str(entry.get("run_id") or "")
+            if rid and rid in seen:
+                continue
+            override = _job_status_override(hist.parent.parent)
+            if override:
+                entry = {**entry, "status": override}
+            if status and str(entry.get("status") or "") != status:
+                continue
+            if rid:
+                seen.add(rid)
+            merged.append(entry)
+    return _sort_trim(merged)
+
+
+def _job_status_override(job_dir: object) -> str | None:
+    """A UI job's own outcome from ``job.json`` (ui-v2 P2).
+
+    RunHistoryManager records a cooperative stop as "completed" (training
+    returned normally); the job record knows it was stopped. Returns
+    "stopped" / "failed" when the job record says so, else None.
+    """
+    import json as _json
+    from pathlib import Path as _Path
+
+    try:
+        job = _json.loads((_Path(str(job_dir)) / "job.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    status = str(job.get("status") or "") if isinstance(job, dict) else ""
+    return status if status in ("stopped", "failed") else None
+
+
+def _locate_run_history_dir(history_dir: object, run_id: str):
+    """The directory whose run_history.json holds ``run_id``.
+
+    CLI runs live in the UI output dir's own history; UI-started runs live
+    in ``jobs/<job>/output/run_history.json`` (ui-v2 P1/P2). Returns
+    ``(dir, job_dir_or_None)``; falls back to ``(history_dir, None)``.
+    """
+    import json as _json
+    from pathlib import Path as _Path
+
+    root = _Path(str(history_dir))
+    if not run_id:
+        return root, None
+    for hist in sorted((root / "jobs").glob("*/output/run_history.json")):
+        try:
+            data = _json.loads(hist.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        entries = data.get("runs") if isinstance(data, dict) else data
+        if isinstance(entries, list) and any(
+            isinstance(e, dict) and str(e.get("run_id") or "") == run_id for e in entries
+        ):
+            return hist.parent, hist.parent.parent
+    return root, None
+
+
+def _job_loss_curve(job_dir: object, limit: int = 400) -> list[float]:
+    """Loss values from a UI job's events.jsonl (step rows), oldest first."""
+    import json as _json
+    from pathlib import Path as _Path
+
+    out: list[float] = []
+    try:
+        lines = (_Path(str(job_dir)) / "events.jsonl").read_text(
+            encoding="utf-8", errors="replace"
+        ).splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            row = _json.loads(line)
+        except ValueError:
+            continue
+        loss = row.get("loss") if isinstance(row, dict) and row.get("kind") == "step" else None
+        if isinstance(loss, (int, float)):
+            out.append(float(loss))
+    return out[-limit:]
+
+
+def _fmt_started(value: object) -> str:
+    """'2026-10-02T04:45:42.269557' -> '2026-10-02 04:45' (the Runs table)."""
+    from datetime import datetime
+
+    text = str(value or "").strip()
+    if not text or text == "-":
+        return "-"
+    try:
+        when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text[:16].replace("T", " ")
+    if when.tzinfo is not None:
+        # A stamp that says which zone it is in ("...Z") is shown in local
+        # time; one that does not is already local.
+        when = when.astimezone()
+    return when.strftime("%Y-%m-%d %H:%M")
+
+
+def _dataset_label(value: object) -> str:
+    """A dataset's file name (or the HF dataset id). Full local paths stay
+    off the client: the name is what identifies it, and it carries no
+    home directory."""
+    import re as _re
+
+    text = str(value or "").strip()
+    if not text or text == "-":
+        return "-"
+    if "/" in text or "\\" in text:
+        parts = [part for part in _re.split(r"[\\/]", text) if part]
+        # "org/name" (HF dataset id) stays as is; a filesystem path -> its name.
+        if len(parts) == 2 and not _re.match(r"^[A-Za-z]:$", parts[0]) and not text.startswith(("/", "~", ".")):
+            return text
+        return parts[-1] if parts else text
+    return text
+
+
+def _fmt_eta_range(eta_s: float) -> tuple[str, str]:
+    """Format an ETA as a low/high pair (ui-v2 requirement 10).
+
+    ETAs on live training are approximate — step times vary with compile,
+    eval, and checkpoint saves — so the UI quotes a range (EMA -20% …
+    EMA +30%) instead of a fake-exact countdown.
+    """
+
+    def fmt(seconds: float) -> str:
+        if seconds < 90:
+            return f"{int(max(5, round(seconds / 5.0) * 5))} s"
+        if seconds < 5400:
+            return f"{int(round(seconds / 60.0))} min"
+        return f"{seconds / 3600.0:.1f} h"
+
+    return fmt(max(1.0, eta_s * 0.8)), fmt(max(2.0, eta_s * 1.3))
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -119,7 +343,7 @@ def _validate_ui_path(value: str) -> tuple[str, str]:
         resolved = safe_path(candidate, allowed_base=base, allow_relative=True)
         return str(resolved), ""
     except Exception as exc:  # noqa: BLE001 — surface as operator-facing string
-        return "", f"Invalid path: {exc}"
+        return "", _redact_action(f"Invalid path: {exc}")
 
 
 # ---------------------------------------------------------------------------
@@ -174,68 +398,59 @@ def _validate_run_id(value: str) -> tuple[str, str]:
 #
 # The HF token-file path field (``set_hub_token_file_path``, mirroring the
 # ``--token-file`` CLI flag) is a path to READ an EXISTING user-owned secret
-# file — NOT a path the UI writes into. It must NOT be validated against the
-# UI OUTPUT sandbox (``get_ui_output_dir()`` → ``~/.backpropagate/ui-outputs``):
-# that sandbox is mutually exclusive with the documented / placeholder token
-# location ``~/.config/backpropagate/hf-token`` (``~/.config`` sits on the
-# UI-output forbidden-base denylist). Routing this READ path through the WRITE
-# sandbox made the documented path impossible to enter and the shipped
-# ``--token-file`` UI field unusable.
-#
-# The correct validation mirrors the CLI's ``_read_hub_token_file``
-# (cli.py ~1115): expanduser + resolve, then require the target to be an
-# EXISTING regular file (a credential the operator already created). We add a
-# basic hostile-input guard (reject NUL bytes) and reject directories /
-# missing files with clear, operator-facing messages. The file is NEVER read
-# or written here — only its shape is validated; ``push_to_hub`` reads it at
-# push time via the CLI helper so the mode-0600 warning + empty-file error
-# stay in one place. Standard user locations (``~/.config/...``,
-# ``~/.hf-token``, an absolute path under the operator's home, etc.) are
-# allowed by design — this is the operator's own credential, not a UI write.
+# file — NOT a path the UI writes into. It is not the UI output sandbox
+# (``~/.backpropagate/ui-outputs``). It must resolve inside
+# ``~/.backpropagate/`` (the parent of that sandbox). ``~/.config`` is not
+# accepted: a path outside that folder, and any symlink or junction below
+# the home folder, is the same refusal, and the message carries no path.
+# The full path stays in ``_hub_token_file_path``. The public field is the
+# file name.
+_TOKEN_FILE_REFUSAL = (
+    "Token file must be an existing file inside the .backpropagate folder."  # nosec B105 - a refusal shown to the user, not a credential
+)
+
+
 def _validate_token_file_path(value: str) -> tuple[str, str]:
-    """Validate a user-supplied HF token-FILE path for READING a credential.
+    """Validate a HF token-file path for reading a credential.
 
-    Returns a ``(cleaned_value, error_message)`` tuple mirroring
-    ``_validate_ui_path`` / ``_validate_run_id``: on success the error is the
-    empty string and ``cleaned_value`` is the resolved path; on failure
-    ``cleaned_value`` is the empty string and the error carries a short
-    operator-facing message. Empty input is a pass-through (no error, no
-    value) so the field can be cleared.
-
-    Unlike ``_validate_ui_path`` this does NOT constrain the path to the UI
-    output sandbox — the token file is a pre-existing user-owned secret the
-    operator points us at (e.g. ``~/.config/backpropagate/hf-token``), not a
-    UI write target. We require an existing regular file and reject NUL bytes,
-    directories, and missing paths.
+    Returns ``(resolved_path, "")`` when the file resolves inside
+    ``~/.backpropagate/`` with no symlink or junction on the way. Otherwise
+    ``("", fixed message)``. The message contains no path. Empty input is a
+    pass-through so the field can be cleared.
     """
     if not value or not value.strip():
         return "", ""
     candidate = value.strip()
-    # Reject obviously hostile input before touching the filesystem.
     if "\x00" in candidate:
         return "", "Invalid token-file path: contains a NUL byte."
     try:
+        from .ui_security import _is_symlink_or_junction
+
         path = Path(candidate).expanduser()
+        home = Path.home()
+        for ancestor in (path, *path.parents):
+            try:
+                below_home = ancestor.is_relative_to(home) and ancestor != home
+            except (ValueError, OSError):
+                below_home = False
+            if not below_home:
+                break
+            if _is_symlink_or_junction(ancestor):
+                return "", _TOKEN_FILE_REFUSAL
         try:
             resolved = path.resolve()
+            root = (home / ".backpropagate").resolve()
         except (OSError, RuntimeError):
-            # Fall back to the un-resolved expansion if resolve() blows up
-            # (e.g. a symlink loop); existence checks below still apply.
-            resolved = path
-        if not resolved.exists():
-            return "", (
-                f"Token-file path does not exist: {resolved}. Create the file "
-                "(e.g. `printf 'hf_xxx' > ~/.config/backpropagate/hf-token`) "
-                "and point this field at it."
-            )
-        if not resolved.is_file():
-            return "", (
-                f"Token-file path is not a regular file: {resolved}. "
-                "Point this field at the token FILE, not a directory."
-            )
+            return "", _TOKEN_FILE_REFUSAL
+        try:
+            inside = resolved.is_relative_to(root) and resolved != root
+        except (ValueError, OSError):
+            inside = False
+        if not inside or not resolved.is_file():
+            return "", _TOKEN_FILE_REFUSAL
         return str(resolved), ""
-    except (OSError, ValueError) as exc:
-        return "", f"Invalid token-file path: {exc}"
+    except (OSError, ValueError):
+        return "", _TOKEN_FILE_REFUSAL
 
 
 # ---------------------------------------------------------------------------
@@ -271,6 +486,61 @@ def _redact_action(text: str) -> str:
         return _redact_paths(text)
     except Exception:  # noqa: BLE001 — redaction is best-effort, never fatal
         return text
+
+
+# A refusal is a public string. Cap it so a client-supplied message cannot
+# fill the WebSocket state, and run it through the same redactor as the
+# other client-visible strings.
+_REFUSAL_MAX = 400
+
+
+def _clip_refusal(text: object) -> str:
+    """Redact a refusal and cap it at ``_REFUSAL_MAX`` characters."""
+    cleaned = _redact_action(str(text or ""))
+    if len(cleaned) <= _REFUSAL_MAX:
+        return cleaned
+    return cleaned[: _REFUSAL_MAX - 1] + "…"
+
+
+def _display_output_path(path: str) -> str:
+    """Client-visible form of a job output path.
+
+    A relative label (``out/run_x``) is kept. An absolute path inside the
+    UI output folder is shown relative to that folder. Anything else is the
+    file name. The result goes through the redactor.
+    """
+    raw = str(path or "")
+    if not raw:
+        return ""
+    try:
+        candidate = Path(raw)
+    except (OSError, ValueError):
+        return _redact_action(raw)
+    if not candidate.is_absolute():
+        return _redact_action(raw)
+    try:
+        from .ui_security import get_ui_output_dir
+
+        base = get_ui_output_dir().resolve()
+        resolved = candidate.expanduser().resolve()
+        if resolved.is_relative_to(base):
+            rel = resolved.relative_to(base).as_posix()
+            return _redact_action(rel or resolved.name)
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return _redact_action(candidate.name)
+
+
+def _resolves_inside_output(path: Path) -> bool:
+    """True when ``path`` resolves inside ``get_ui_output_dir()``."""
+    try:
+        from .ui_security import get_ui_output_dir
+
+        base = get_ui_output_dir().resolve()
+        resolved = path.expanduser().resolve()
+        return bool(resolved.is_relative_to(base))
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
 def _coerce_int(value: object) -> int | None:
@@ -325,6 +595,11 @@ def _coerce_float(value: object) -> float | None:
             return None
         return None if math.isnan(f) else f
     return None
+
+
+def _count(n: int, noun: str) -> str:
+    """``1 example`` / ``1,234 examples``."""
+    return f"{n:,} {noun}" + ("" if n == 1 else "s")
 
 
 def _clamp_int(name: str, raw: object, lo: int, hi: int) -> tuple[int | None, str]:
@@ -452,6 +727,8 @@ def _apply_target_modules(value: str) -> tuple[str | None, str]:
     if not value or not value.strip():
         return "", ""
     cleaned = value.strip()
+    if cleaned.lower() == "all-linear":
+        return "all-linear", ""
     if not _TARGET_MODULES_RE.match(cleaned):
         return None, (
             "Target modules: only letters, digits, underscore, comma, "
@@ -476,6 +753,250 @@ def _apply_wandb_run_name(value: str) -> tuple[str | None, str]:
     return cleaned, ""
 
 
+def _read_log_tail(log_path: str, n: int = 20) -> list[str]:
+    """Last ``n`` non-empty lines of a job's output.log (requirement 10:
+    failures show the log next to the error code). Never raises."""
+    if not log_path:
+        return []
+    try:
+        with open(log_path, "rb") as fh:
+            fh.seek(0, 2)
+            size = fh.tell()
+            fh.seek(max(0, size - 32768))
+            text = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    # tqdm redraws with carriage returns; keep only the last frame per line.
+    lines = [ln.split("\r")[-1].rstrip() for ln in text.splitlines()]
+    return [ln[:300] for ln in lines if ln.strip()][-n:]
+
+
+def _fmt_bytes(n: float) -> str:
+    """Human size: "27.6 GB", "519.6 MB", "12 KB" (binary units, like the OS)."""
+    n = float(n or 0)
+    for unit, scale in (("GB", 1024**3), ("MB", 1024**2), ("KB", 1024)):
+        if n >= scale:
+            return f"{n / scale:.1f} {unit}" if unit != "KB" else f"{n / scale:.0f} KB"
+    return f"{n:.0f} B"
+
+
+def _fmt_local_time(ts: float | None = None) -> str:
+    """"14:05" local time for "updated at" captions."""
+    import datetime as _dt
+
+    when = _dt.datetime.fromtimestamp(ts) if ts else _dt.datetime.now()
+    return when.strftime("%H:%M")
+
+
+# ---- ui-v2 P3: presets, LoRA shapes, methods, the VRAM estimate ----------------
+
+#: LoRA shape quick picks: (rank, alpha, target modules). Exactly
+#: ``config.LORA_PRESETS``, from the largest adapter to the smallest.
+LORA_SHAPES: dict[str, tuple[int, int, str]] = {
+    "quality": (256, 512, "all-linear"),
+    "balanced": (64, 128, "all-linear"),
+    "fast": (16, 32, "q_proj, v_proj"),
+}
+#: What each shape is, in one line (the LoRA card's caption).
+LORA_SHAPE_NOTES: dict[str, str] = {
+    "quality": "Rank 256 on every layer: the largest adapter, close to full fine-tuning.",
+    "balanced": "Rank 64 on every layer: a quarter of the size, for a 7B model on a 16 GB card.",
+    "fast": "Rank 16 on two attention layers per block: small and quick, good for trying things out.",
+}
+_LORA_SHAPE_ORDER = ("quality", "balanced", "fast")
+
+#: Method knob defaults (the config defaults the CLI falls back to).
+METHOD_DEFAULTS: dict[str, float] = {
+    "orpo_beta": 0.1,
+    "simpo_beta": 2.0,
+    "simpo_gamma": 1.0,
+    "kto_beta": 0.1,
+    "kto_desirable_weight": 1.0,
+    "kto_undesirable_weight": 1.0,
+}
+_METHOD_KEYS: dict[str, tuple[str, ...]] = {
+    "sft": (),
+    "orpo": ("orpo_beta",),
+    "simpo": ("simpo_beta", "simpo_gamma"),
+    "kto": ("kto_beta", "kto_desirable_weight", "kto_undesirable_weight"),
+}
+
+#: What each method needs in the dataset (shown under the Dataset path).
+METHOD_DATA_HINTS: dict[str, str] = {
+    "sft": "Conversations or instructions. Format detected from contents: "
+    "Alpaca, ShareGPT, OpenAI or raw JSONL.",
+    "orpo": "Preference pairs: each row has prompt, chosen and rejected.",
+    "simpo": "Preference pairs: each row has prompt, chosen and rejected.",
+    "kto": "Unpaired feedback: each row has prompt, completion and a true/false label.",
+}
+
+
+# What each model preset is good for, in plain words (the note under the
+# model field). ``config.MODEL_PRESETS[...].best_for`` is the engineering
+# note, with measurements and tuning values; a preset without an entry here
+# falls back to it. ``tests/test_ui_small_things.py`` requires an entry for
+# every preset.
+MODEL_NOTES: dict[str, str] = {
+    "qwen2.5-7b": (
+        "A capable all-rounder and a good first choice. It fits a 16 GB card."
+    ),
+    "qwen2.5-3b": (
+        "Small and quick. Good for trying an idea before a longer run on a larger model."
+    ),
+    "llama-3.2-3b": (
+        "A widely used small model from Meta, with plenty of guides and tools around it."
+    ),
+    "llama-3.2-1b": (
+        "The smallest and lightest model here. It trains in minutes, so it is good "
+        "for a first try; expect simpler answers than from a larger model."
+    ),
+    "mistral-7b": "A 7B model from Mistral: an alternative to Qwen of the same size.",
+    "phi-4-mini-3.8b": "A small model from Microsoft that reasons well for its size.",
+    "qwen3.5-4b": "A small model that can also take long inputs.",
+    "smollm3-3b": "A small model built for long inputs. Pick it when your examples are long.",
+    "llama-3.1-8b": (
+        "A larger model from Meta that still fits a 16 GB card, and can take long inputs."
+    ),
+    "qwen2.5-14b": (
+        "A stronger model for a 32 GB card. Slower to train than a 7B, with better answers."
+    ),
+    "mistral-small-24b": "A large model for a 32 GB card. Expect long training times.",
+    "qwen2.5-32b": (
+        "The largest model a 32 GB card can train, and only just: memory is tight "
+        "and training is slow."
+    ),
+}
+
+
+def model_preset_options() -> list[dict[str, str]]:
+    """The model presets for the "Start from" picker (``config.MODEL_PRESETS``)."""
+    try:
+        from .config import MODEL_PRESETS
+    except Exception:  # noqa: BLE001 -- config import failure: custom only
+        return []
+    out: list[dict[str, str]] = []
+    for key, p in MODEL_PRESETS.items():
+        label = str(p.description).split(" — ")[0].strip() or p.model_id
+        note = f"{MODEL_NOTES.get(key) or p.best_for} License: {p.license}."
+        restriction = getattr(p, "license_restriction", None)
+        if restriction:
+            note += " " + str(restriction).strip()
+        out.append(
+            {
+                "key": key,
+                "label": label,
+                "model_id": p.model_id,
+                "lora_r": str(p.recommended_lora_r),
+                "note": note,
+            }
+        )
+    return out
+
+
+def _preset_for_model(model: str) -> str:
+    for opt in model_preset_options():
+        if opt["model_id"].lower() == (model or "").strip().lower():
+            return opt["key"]
+    return "custom"
+
+
+def _lora_caption(
+    shape: str, follow: bool, rec: str, rec_fits: bool, gb: dict, free_gb: float
+) -> str:
+    """The line under the LoRA shape cards: what is selected and why."""
+    note = LORA_SHAPE_NOTES.get(shape, "Your own rank, alpha and target modules.")
+    if not rec or free_gb <= 0:
+        return note
+    need = float(gb.get(rec, 0.0) or 0.0)
+    if follow and shape == rec:
+        if not rec_fits:
+            return (
+                f"No shape is estimated to fit this model in the {free_gb:.1f} GB free on "
+                "your GPU. Fast is selected; a smaller model is the real fix."
+            )
+        why = (
+            f"Chosen for your GPU: the largest shape that fits this model "
+            f"(about {need:.1f} GB of the {free_gb:.1f} GB free)."
+        )
+        if rec != "quality" and gb.get("quality"):
+            why += f" Quality would need about {float(gb['quality']):.1f} GB."
+        return why
+    if shape != rec and rec_fits:
+        return f"{note} Your GPU fits {rec.capitalize()} for this model."
+    return note
+
+
+def _fmt_shape_gb(value: float | None) -> str:
+    """A shape's estimate for its card: "17.0 GB", or "" when unknown."""
+    return f"{float(value):.1f} GB" if value else ""
+
+
+def _lora_shape_of(r: int, alpha: int, targets: str) -> str:
+    for name, (sr, sa, st) in LORA_SHAPES.items():
+        if (r, alpha, targets) == (sr, sa, st):
+            return name
+    return "custom"
+
+
+def _training_spec_fields(form) -> dict:
+    """JobSpec fields shared by the Single run and Multi-run forms.
+
+    ``form`` is a TrainState / MultiRunState (same field names). Every value
+    maps to a real CLI flag (ui_jobs._training_flags).
+    """
+    mode = str(form.train_mode)
+    method = str(form.method)
+    fields: dict = {
+        "model": form.model,
+        "dataset_path": form.dataset_path,
+        "steps": int(form.steps),
+        "batch": str(form.batch_size),
+        "lr": float(form.learning_rate),
+        "lora_r": int(form.lora_r),
+        "mode": "full" if mode == "full" else "lora",
+        "base_4bit": mode != "lora",
+        "method": method,
+        "method_params": {k: float(getattr(form, k)) for k in _METHOD_KEYS.get(method, ())},
+        "run_name": str(form.wandb_run_name or ""),
+        "gpu_max_temp": float(form.gpu_temp_threshold),
+        "gradient_checkpointing": bool(form.gradient_checkpointing),
+    }
+    if mode != "full":
+        fields["lora_alpha"] = int(form.lora_alpha)
+        fields["lora_dropout"] = float(form.lora_dropout)
+        fields["target_modules"] = str(form.target_modules).replace(" ", "")
+    return fields
+
+
+def _form_errors(form) -> list[str]:
+    return [
+        err
+        for err in (
+            form.model_error,
+            form.dataset_path_error,
+            form.steps_error,
+            form.batch_size_error,
+            form.learning_rate_error,
+            form.lora_r_error,
+            form.lora_alpha_error,
+            form.lora_dropout_error,
+            form.target_modules_error,
+            form.method_param_error,
+            form.gpu_temp_threshold_error,
+            form.wandb_run_name_error,
+        )
+        if err
+    ]
+
+
+VRAM_VERDICT_TITLES = {
+    "fits": "Fits",
+    "tight": "Tight",
+    "wont_fit": "Won't fit",
+    "unknown": "No estimate",
+}
+
+
 class TrainState(rx.State):
     """Train surface state: config + live run progress.
 
@@ -486,6 +1007,10 @@ class TrainState(rx.State):
     """
 
     # ---- Configuration form ------------------------------------------------
+    # ui-v2 P3: defaults are the CLI's (`backprop train` with no flags):
+    # Qwen 2.5 7B, QLoRA, SFT, the "quality" LoRA shape (r 256, alpha 512,
+    # all linear layers).
+    preset: str = "qwen2.5-7b"
     model: str = "Qwen/Qwen2.5-7B-Instruct"
     model_error: str = ""
     dataset_path: str = ""
@@ -496,39 +1021,86 @@ class TrainState(rx.State):
     batch_size_error: str = ""
     learning_rate: float = 2e-4
     learning_rate_error: str = ""
-    lora_r: int = 16
+    lora_r: int = 256
     lora_r_error: str = ""
-    lora_alpha: int = 32
+    lora_alpha: int = 512
     lora_alpha_error: str = ""
     lora_dropout: float = 0.05
     lora_dropout_error: str = ""
-    target_modules: str = "q_proj, k_proj, v_proj, o_proj"
+    target_modules: str = "all-linear"
     target_modules_error: str = ""
-    quantization: Quantization = "4-bit"
+    train_mode: TrainMode = "qlora"
+    method: Method = "sft"
+    orpo_beta: float = 0.1
+    simpo_beta: float = 2.0
+    simpo_gamma: float = 1.0
+    kto_beta: float = 0.1
+    kto_desirable_weight: float = 1.0
+    kto_undesirable_weight: float = 1.0
+    method_param_error: str = ""
 
     # ---- Advanced flags ----------------------------------------------------
-    gpu_temp_threshold: int = 85
+    # --gpu-max-temp: stop and save when the GPU stays above this.
+    gpu_temp_threshold: int = 90
     gpu_temp_threshold_error: str = ""
     wandb_run_name: str = ""
     wandb_run_name_error: str = ""
     gradient_checkpointing: bool = True
-    flash_attention: bool = True
+
+    # ---- Inline VRAM estimate (P3; `backprop estimate-vram` numbers) --------
+    vram_est_verdict: str = "unknown"
+    vram_est_total: float = 0.0
+    vram_est_batch: int = 0
+    vram_est_note: str = ""
+    vram_est_source: str = "estimate"  # "measured" once calibrated on this GPU
+    # What the card's size alone would pick for "auto" (0: batch is explicit).
+    vram_est_tier_batch: int = 0
+    # What the estimate is compared with: the GPU memory that is free now
+    # ("free"), or the whole card when there is no reading ("card").
+    vram_est_budget: float = 0.0
+    vram_est_against: str = "card"
+
+    # ---- The LoRA shape follows the GPU --------------------------------------
+    # True until the user picks a shape or edits rank / alpha / targets: the
+    # form then keeps the largest shape that fits this GPU for the model.
+    lora_follow_gpu: bool = True
+    lora_recommended: str = ""  # "quality" | "balanced" | "fast" | "" (no GPU reading)
+    lora_recommended_fits: bool = True
+    lora_shape_gb: dict[str, float] = {}  # each shape's estimate at batch 1
+    lora_free_gb: float = 0.0
+    # Latest refresh wins: refreshes run concurrently off the event loop and
+    # the first one (which imports the trainer module) can finish last.
+    _vram_est_seq: int = 0
+    # Why the last run stopped when the GPU temperature limit tripped.
+    job_safety_reason: str = ""
 
     # ---- Live run progress -------------------------------------------------
     run_state: RunState = "idle"
     current_step: int = 0
     current_loss: float = 0.0
     loss_history: list[float] = []
+    # ui-v2 P1 fix round: parallel series for the chart + smoothed readout.
+    # ``step_history[i]`` is the trainer's global_step for loss_history[i]
+    # (real numbers, not enumerate index, so the x-axis tracks training even
+    # when logging_steps > 1); ``ema_history`` holds the debiased EMA value
+    # (None-safe: recharts skips null points with connectNulls off).
+    ema_history: list[float] = []
+    step_history: list[int] = []
+    # True while a stop request is in flight (control.json written, child
+    # still saving/exiting). Disables the Stop button against double-clicks.
+    stop_requested: bool = False
+    # Requirement 10: "last step N s ago" heartbeat + ETA range label.
+    # Poller-owned (1 Hz during active runs); frozen when the run ends.
+    heartbeat_label: str = ""
+    eta_label: str = ""
     gpu_temp: float = 0.0
     vram_used_gb: float = 0.0
     vram_total_gb: float = 0.0
 
-    # CLIUI-B-001 (Stage C UI honesty floor): operator-facing notice surfaced
-    # when the Start button is clicked. UI-driven training is not wired yet
-    # (the real background-task hookup is CLIUI-B-002, deferred to the feature
-    # pass), so instead of faking a loading spinner the handler points the
-    # operator at the shell command that DOES work today. Empty until clicked.
-    cli_notice: str = ""
+    # CLIUI-B-001's ``cli_notice`` pointer field was removed in the ui-v2 P1
+    # fix round: UI-driven training is real now, so the "use the shell"
+    # notice can never fire on this surface. MultiRunState/ExportState keep
+    # theirs until P2 wires those pages into the JobManager.
 
     # Event log — each entry is a dict with keys: t (timestamp str),
     # level (one of info/ok/warn/err/tx/hf), msg (str).
@@ -538,13 +1110,254 @@ class TrainState(rx.State):
 
     @rx.var
     def loss_chart_data(self) -> list[dict]:
-        """Shape ``loss_history`` for ``rx.recharts.line_chart`` consumption.
+        """Shape the step/loss/EMA series for ``rx.recharts.line_chart``.
 
-        Returns ``[{"step": i, "loss": v}, ...]`` — the dict shape recharts
-        needs. Computed-Var so the chart re-renders without an explicit
-        event handler when the trainer pushes a new step into the history.
+        Returns ``[{"step": s, "loss": v, "ema": e}, ...]`` — real trainer
+        step numbers on x (not index), raw loss + debiased EMA on y so the
+        chart draws the design-digest "raw faint + smoothed bold" pairing.
         """
-        return [{"step": i, "loss": v} for i, v in enumerate(self.loss_history)]
+        out: list[dict] = []
+        for i, loss in enumerate(self.loss_history):
+            step = self.step_history[i] if i < len(self.step_history) else i
+            row: dict = {"step": step, "loss": round(float(loss), 5)}
+            if i < len(self.ema_history):
+                row["ema"] = round(float(self.ema_history[i]), 5)
+            out.append(row)
+        return out
+
+    @rx.var
+    def loss_label(self) -> str:
+        """Current loss formatted for display (3-4 decimals, not 17)."""
+        if not self.loss_history:
+            return ""
+        return f"{self.current_loss:.4f}"
+
+    @rx.var
+    def ema_loss_label(self) -> str:
+        """Smoothed loss (debiased EMA), the headline number on the chart card."""
+        if not self.ema_history:
+            return ""
+        return f"{self.ema_history[-1]:.4f}"
+
+    @rx.var
+    def job_chip_label(self) -> str:
+        """The progress card's state chip."""
+        return {
+            "multi_run": "MULTI-RUN",
+            "export": "EXPORTING",
+            "calibrate": "MEASURING",
+        }.get(self.job_kind, "TRAINING")
+
+    @rx.var
+    def job_run_label(self) -> str:
+        """'run 2 of 3' while a multi-run is going; '' otherwise."""
+        if self.job_kind == "multi_run" and self.job_runs:
+            return f"run {max(self.job_run, 1)} of {self.job_runs}"
+        return ""
+
+    @rx.var
+    def job_has_steps(self) -> bool:
+        """Export and calibration have phases, not steps: the card shows the
+        phase instead."""
+        return self.job_kind not in ("export", "calibrate")
+
+    @rx.var
+    def job_is_training(self) -> bool:
+        """True for jobs that leave a trained model (single run, multi-run)."""
+        return self.job_kind not in ("export", "calibrate")
+
+    @rx.var
+    def done_title(self) -> str:
+        """Heading of the post-job panel."""
+        if self.job_kind == "export":
+            return "Export complete"
+        if self.job_kind == "calibrate":
+            return (
+                "Measured on this GPU" if self.run_state == "done" else "Measurement stopped"
+            )
+        if self.run_state == "stopped":
+            return "Stopped · what next?"
+        return "Run complete · what next?"
+
+    @rx.var
+    def form_disabled(self) -> bool:
+        """True while a run is active — config fields lock during training."""
+        return self.run_state == "active"
+
+    @rx.var
+    def lora_shape(self) -> str:
+        """quality | fast | custom, from the current rank / alpha / targets."""
+        return _lora_shape_of(self.lora_r, self.lora_alpha, self.target_modules)
+
+    @rx.var
+    def preset_note(self) -> str:
+        for opt in model_preset_options():
+            if opt["key"] == self.preset:
+                return opt["note"]
+        return "Any Hugging Face model id (org/name) or a local model folder."
+
+    @rx.var
+    def dataset_file_name(self) -> str:
+        """The selected dataset's file name: the path field is too narrow to
+        show the end of a long path."""
+        return _file_name(self.dataset_path)
+
+    @rx.var
+    def method_data_hint(self) -> str:
+        return METHOD_DATA_HINTS.get(self.method, METHOD_DATA_HINTS["sft"])
+
+    @rx.var
+    def is_full_ft(self) -> bool:
+        return self.train_mode == "full"
+
+    @rx.var
+    def vram_est_title(self) -> str:
+        return VRAM_VERDICT_TITLES.get(self.vram_est_verdict, "No estimate")
+
+    @rx.var
+    def vram_est_label(self) -> str:
+        """"15.4 GB of 31.8 GB" (both GiB, like `backprop estimate-vram`)."""
+        if self.vram_est_total <= 0:
+            return ""
+        if self.vram_est_budget > 0:
+            free = " free" if self.vram_est_against == "free" else ""
+            return f"{self.vram_est_total:.1f} GB of {self.vram_est_budget:.1f} GB{free}"
+        return f"{self.vram_est_total:.1f} GB"
+
+    @rx.var
+    def vram_est_pct(self) -> str:
+        if self.vram_est_total <= 0 or self.vram_est_budget <= 0:
+            return "0%"
+        return f"{min(100.0, 100.0 * self.vram_est_total / self.vram_est_budget):.1f}%"
+
+    @rx.var
+    def vram_est_detail(self) -> str:
+        if self.vram_est_note:
+            return self.vram_est_note
+        lead = (
+            "Measured on this GPU for"
+            if self.vram_est_source == "measured"
+            else "An estimate for"
+        )
+        if self.batch_size == "auto" and self.vram_est_batch:
+            batch = f"batch {self.vram_est_batch}, chosen automatically for this model and GPU"
+            if self.vram_est_tier_batch > self.vram_est_batch:
+                batch += f" (lowered from {self.vram_est_tier_batch} to fit)"
+        else:
+            batch = f"batch {self.vram_est_batch}"
+        at_one = self.vram_est_batch <= 1
+        advice = {
+            "fits": "",
+            "tight": (
+                " Close to the limit: a smaller LoRA shape gives it room."
+                if at_one
+                else " Close to the limit: a smaller batch or LoRA shape gives it room."
+            ),
+            "wont_fit": (
+                " It needs a smaller LoRA shape or a smaller model."
+                if at_one
+                else " Try a smaller batch first, then a smaller LoRA shape or a smaller model."
+            ),
+        }.get(self.vram_est_verdict, "")
+        pairs = (
+            f" {self.method.upper()} compares two answers per example, so expect more than this."
+            if self.method != "sft"
+            else ""
+        )
+        return (
+            f"{lead} {batch}, with examples as long as the 2,048-token limit; "
+            f"shorter examples use less.{pairs}{advice}"
+        )
+
+    @rx.var
+    def vram_fix_label(self) -> str:
+        """The one-click fix offered when the estimate is Tight or Won't fit."""
+        if self.vram_est_verdict not in ("tight", "wont_fit"):
+            return ""
+        if self.train_mode != "full" and self.lora_recommended in _LORA_SHAPE_ORDER:
+            current = self.lora_shape
+            rank_now = int(self.lora_r)
+            if current != self.lora_recommended and rank_now > LORA_SHAPES[self.lora_recommended][0]:
+                return f"Use {self.lora_recommended.capitalize()}"
+        if self.batch_size != "auto":
+            return "Use automatic batch"
+        return ""
+
+    @rx.var
+    def lora_caption(self) -> str:
+        """The line under the LoRA shape cards: what is selected and why."""
+        return _lora_caption(
+            self.lora_shape, self.lora_follow_gpu, self.lora_recommended,
+            self.lora_recommended_fits, self.lora_shape_gb, self.lora_free_gb,
+        )
+
+    @rx.var
+    def lora_gb_quality(self) -> str:
+        return _fmt_shape_gb(self.lora_shape_gb.get("quality"))
+
+    @rx.var
+    def lora_gb_balanced(self) -> str:
+        return _fmt_shape_gb(self.lora_shape_gb.get("balanced"))
+
+    @rx.var
+    def lora_gb_fast(self) -> str:
+        return _fmt_shape_gb(self.lora_shape_gb.get("fast"))
+
+    @rx.var
+    def lora_can_follow_gpu(self) -> bool:
+        """Show "Use the recommended shape": the user chose their own and a
+        recommendation exists."""
+        return (not self.lora_follow_gpu) and self.lora_recommended != ""
+
+    @rx.var
+    def vram_est_heading(self) -> str:
+        return (
+            "VRAM · measured on this GPU"
+            if self.vram_est_source == "measured"
+            else "VRAM · estimate"
+        )
+
+    @rx.var
+    def vram_est_measured(self) -> bool:
+        return self.vram_est_source == "measured"
+
+    @rx.var
+    def vram_fill_pct(self) -> str:
+        """Live width string for the VRAM bar (e.g. ``"29.7%"``)."""
+        if not self.vram_total_gb or self.vram_total_gb <= 0:
+            return "0.0%"
+        ratio = max(0.0, min(1.0, self.vram_used_gb / self.vram_total_gb))
+        return f"{ratio * 100:.1f}%"
+
+    @rx.var
+    def vram_label(self) -> str:
+        """``"9.5 / 32.0 GB"`` for the VRAM bar label."""
+        if not self.vram_total_gb or self.vram_total_gb <= 0:
+            return "VRAM unknown"
+        return f"{self.vram_used_gb:.1f} / {self.vram_total_gb:.1f} GB"
+
+    @rx.var
+    def gpu_temp_label(self) -> str:
+        """``"61°C"`` — empty when no reading exists (honest idle)."""
+        if not self.gpu_temp or self.gpu_temp <= 0:
+            return ""
+        return f"{self.gpu_temp:.0f}°C"
+
+    @rx.var
+    def gpu_fill_pct(self) -> str:
+        """``"64%"`` arc fill for the temp ring (clamped to 95°C right edge)."""
+        if not self.gpu_temp or self.gpu_temp <= 0:
+            return "0%"
+        ratio = max(0.0, min(1.0, self.gpu_temp / 95.0))
+        return f"{ratio * 100:.0f}%"
+
+    @rx.var
+    def step_progress_pct(self) -> str:
+        """Banner progress width: current_step / job_total_steps."""
+        if not self.job_total_steps or self.job_total_steps <= 0:
+            return "0.0%"
+        ratio = max(0.0, min(1.0, self.current_step / self.job_total_steps))
+        return f"{ratio * 100:.1f}%"
 
     @rx.var
     def run_complete(self) -> bool:
@@ -553,9 +1366,11 @@ class TrainState(rx.State):
         FRONTEND-10 (post-run "next steps" panel) reads this Var to know when
         to surface the post-run affordances. ``error`` counts as complete for
         UI purposes — the operator still wants the "export what you have /
-        start another / view checkpoints" affordances after a failure.
+        start another / view checkpoints" affordances after a failure. A
+        cooperative stop (``stopped``) is complete too: the checkpoint was
+        saved, so the same affordances apply.
         """
-        return self.run_state in ("done", "error")
+        return self.run_state in ("done", "stopped", "error")
 
     # ---- Recovery-banner Vars (FRONTEND-A-004, v1.4 Wave 2) -----------------
     #
@@ -620,8 +1435,1060 @@ class TrainState(rx.State):
     # ---- Setters (FRONTEND-A-002 + FRONTEND-B-002) -------------------------
 
     @rx.event
-    def set_model(self, value: str) -> None:
+    def set_model(self, value: str):
         self.model, self.model_error = _apply_model(value)
+        self.preset = _preset_for_model(self.model)
+        return TrainState.refresh_estimate
+
+    @rx.event
+    def set_preset(self, key: str):
+        """Fill the model. The LoRA shape then follows the GPU for that
+        model (``refresh_estimate``), unless the user chose their own."""
+        for opt in model_preset_options():
+            if opt["key"] == key:
+                self.preset = key
+                self.model, self.model_error = opt["model_id"], ""
+                return TrainState.refresh_estimate
+        self.preset = "custom"
+
+    @rx.event
+    def set_train_mode(self, value: str):
+        if value not in ("qlora", "lora", "full"):
+            return
+        if value == "full" and self.method != "sft":
+            self.job_refusal = _clip_refusal(
+                f"{self.method.upper()} trains a LoRA adapter; switch the method "
+                "to SFT for full fine-tuning."
+            )
+            return
+        self.train_mode = value  # type: ignore[assignment]
+        return TrainState.refresh_estimate
+
+    @rx.event
+    def set_method(self, value: str) -> EventType[()] | None:
+        if value not in _METHOD_KEYS:
+            return None
+        self.method = value  # type: ignore[assignment]
+        self.method_param_error = ""
+        if value != "sft" and self.train_mode == "full":
+            self.train_mode = "qlora"
+        return TrainState.refresh_estimate
+
+    @rx.event
+    def set_method_param(self, key: str, value: str | float) -> None:
+        if key not in METHOD_DEFAULTS:
+            return
+        f, err = _clamp_float(key.replace("_", " "), value, 1e-6, _METHOD_PARAM_MAX)
+        if f is not None:
+            setattr(self, key, f)
+        self.method_param_error = err
+
+    @rx.event
+    def apply_lora_shape(self, shape: str):
+        """The user picked a shape: it stays, whatever the GPU would fit."""
+        if shape not in LORA_SHAPES:
+            return
+        self.lora_follow_gpu = False
+        self.lora_r, self.lora_alpha, self.target_modules = LORA_SHAPES[shape]
+        self.lora_r_error = self.lora_alpha_error = self.target_modules_error = ""
+        return TrainState.refresh_estimate
+
+    @rx.event
+    def follow_gpu_shape(self):
+        """Back to the shape that follows the GPU."""
+        self.lora_follow_gpu = True
+        return TrainState.refresh_estimate
+
+    @rx.event
+    def apply_vram_fix(self):
+        """The one-click fix next to a Tight / Won't fit estimate."""
+        label = self.vram_fix_label
+        if label.startswith("Use ") and self.lora_recommended in LORA_SHAPES and (
+            label == f"Use {self.lora_recommended.capitalize()}"
+        ):
+            self.lora_follow_gpu = True
+        elif label == "Use automatic batch":
+            self.batch_size, self.batch_size_error = "auto", ""
+        else:
+            return
+        return TrainState.refresh_estimate
+
+    @rx.event
+    def set_target_modules(self, value: str):
+        new, err = _apply_target_modules(value)
+        if new is not None:
+            if new != self.target_modules:
+                self.lora_follow_gpu = False
+            self.target_modules = new
+        self.target_modules_error = err
+        return TrainState.refresh_estimate
+
+    @rx.event
+    def set_dataset_path(self, value: str) -> None:
+        self.dataset_path, self.dataset_path_error = _validate_ui_path(value)
+
+    @rx.event
+    def set_steps(self, value: str | int) -> None:
+        n, err = _clamp_int("Steps", value, _STEPS_MIN, _STEPS_MAX)
+        if n is not None:
+            self.steps = n
+        self.steps_error = err
+
+    @rx.event
+    def set_batch_size(self, value: str):
+        new, err = _apply_batch_size(value)
+        if new is not None:
+            self.batch_size = new
+        self.batch_size_error = err
+        return TrainState.refresh_estimate
+
+    @rx.event
+    def set_learning_rate(self, value: str | float) -> None:
+        f, err = _clamp_float("Learning rate", value, _LR_MIN, _LR_MAX)
+        if f is not None:
+            self.learning_rate = f
+        self.learning_rate_error = err
+
+    @rx.event
+    def set_lora_r(self, value: str | int):
+        n, err = _clamp_int("LoRA rank", value, _LORA_R_MIN, _LORA_R_MAX)
+        if n is not None:
+            if n != self.lora_r:
+                self.lora_follow_gpu = False
+            self.lora_r = n
+        self.lora_r_error = err
+        return TrainState.refresh_estimate
+
+    @rx.event(background=True)
+    async def refresh_estimate(self):
+        """Recompute the LoRA shape that fits this GPU and the inline VRAM
+        estimate, off the event loop (the estimator's first import loads the
+        trainer module).
+
+        While the shape follows the GPU (``lora_follow_gpu``), the largest
+        shape that fits is applied first, and the estimate is then made for
+        it: the form opens on a setup that fits the user's card.
+        """
+        import asyncio
+
+        from .ui_jobs import lora_shape_options, vram_verdict
+
+        async with self:
+            self._vram_est_seq += 1
+            seq = self._vram_est_seq
+            model = self.model
+            follow = bool(self.lora_follow_gpu) and self.train_mode != "full"
+            base_4bit = self.train_mode != "lora"
+            checkpointing = bool(self.gradient_checkpointing)
+            args = self._estimate_args()
+
+        def work() -> tuple[dict, dict, str]:
+            options = (
+                lora_shape_options(
+                    model, base_4bit=base_4bit, gradient_checkpointing=checkpointing
+                )
+                if args["mode"] == "lora"
+                else {"shapes": {}, "free_gb": None, "recommended": "", "fits": True}
+            )
+            applied = ""
+            recommended = str(options.get("recommended") or "")
+            if follow and recommended in LORA_SHAPES:
+                rank, _alpha, targets = LORA_SHAPES[recommended]
+                args["lora_r"] = rank
+                args["target_modules"] = targets.replace(" ", "")
+                applied = recommended
+            return options, vram_verdict(model, **args), applied
+
+        options, result, applied = await asyncio.to_thread(work)
+        async with self:
+            if seq != self._vram_est_seq:
+                return  # a newer refresh started; it owns the numbers
+            self.lora_shape_gb = {
+                str(k): float(v) for k, v in (options.get("shapes") or {}).items()
+            }
+            self.lora_free_gb = float(options.get("free_gb") or 0.0)
+            self.lora_recommended = str(options.get("recommended") or "")
+            self.lora_recommended_fits = bool(options.get("fits", True))
+            if applied and self.lora_follow_gpu:
+                self.lora_r, self.lora_alpha, self.target_modules = LORA_SHAPES[applied]
+                self.lora_r_error = self.lora_alpha_error = self.target_modules_error = ""
+            self._apply_verdict(result)
+
+    def _apply_verdict(self, result: dict) -> None:
+        self.vram_est_verdict = str(result.get("verdict") or "unknown")
+        self.vram_est_total = float(result.get("total_gb") or 0.0)
+        self.vram_est_batch = int(result.get("batch") or 0)
+        self.vram_est_tier_batch = int(result.get("tier_batch") or 0)
+        self.vram_est_budget = float(result.get("budget_gb") or 0.0)
+        self.vram_est_against = str(result.get("against") or "card")
+        self.vram_est_note = str(result.get("note") or "")
+        self.vram_est_source = str(result.get("source") or "estimate")
+
+    def _estimate_args(self) -> dict:
+        return {
+            "mode": "full" if self.train_mode == "full" else "lora",
+            "lora_r": int(self.lora_r),
+            "batch": str(self.batch_size),
+            "base_4bit": self.train_mode != "lora",
+            "gradient_checkpointing": bool(self.gradient_checkpointing),
+            "card_gb": float(self.vram_total_gb or 0.0),
+            "target_modules": str(self.target_modules).replace(" ", ""),
+            "method": str(self.method),
+        }
+
+    def _refresh_estimate_now(self) -> None:
+        """Recompute the estimate in place (after a calibration finishes)."""
+        from .ui_jobs import vram_verdict
+
+        result = vram_verdict(self.model, **self._estimate_args())
+        self._vram_est_seq += 1
+        self._apply_verdict(result)
+
+    @rx.event
+    def start_calibration(self):
+        """Measure this model on this GPU (``estimate-vram --calibrate``) as a
+        job: one at a time, with the log, the phase and Stop like any other."""
+        from .ui_jobs import JobSpec
+
+        self.job_refusal = ""
+        if self.model_error:
+            self.job_refusal = _clip_refusal(
+                "Fix the model field first: " + self.model_error
+            )
+            return
+        spec = JobSpec(
+            kind="calibrate",
+            model=self.model,
+            mode="full" if self.train_mode == "full" else "lora",
+            base_4bit=self.train_mode != "lora",
+        )
+        return self._begin_job(spec)
+
+    @rx.event
+    def set_lora_alpha(self, value: str | int) -> None:
+        n, err = _clamp_int("LoRA alpha", value, _LORA_ALPHA_MIN, _LORA_ALPHA_MAX)
+        if n is not None:
+            if n != self.lora_alpha:
+                self.lora_follow_gpu = False
+            self.lora_alpha = n
+        self.lora_alpha_error = err
+
+    @rx.event
+    def set_lora_dropout(self, value: str | float) -> None:
+        f, err = _clamp_float(
+            "Dropout", value, _LORA_DROPOUT_MIN, _LORA_DROPOUT_MAX
+        )
+        if f is not None:
+            self.lora_dropout = f
+        self.lora_dropout_error = err
+
+    @rx.event
+    def set_gpu_temp_threshold(self, value: str | int) -> None:
+        n, err = _clamp_int(
+            "GPU temp threshold", value, _GPU_TEMP_MIN, _GPU_TEMP_MAX
+        )
+        if n is not None:
+            self.gpu_temp_threshold = n
+        self.gpu_temp_threshold_error = err
+
+    @rx.event
+    def set_wandb_run_name(self, value: str) -> None:
+        new, err = _apply_wandb_run_name(value)
+        if new is not None:
+            self.wandb_run_name = new
+        self.wandb_run_name_error = err
+
+    @rx.event
+    def set_gradient_checkpointing(self, value: bool):
+        self.gradient_checkpointing = bool(value)
+        return TrainState.refresh_estimate
+
+    # ---- Live-run plumbing (ui-v2 P1) -----------------------------------------
+    # Populated by the background poller from the job's events.jsonl. The job
+    # itself is a subprocess spawned by backpropagate.ui_jobs.JobManager —
+    # training NEVER runs in the UI server process.
+    job_id: str = ""
+    job_phase: str = ""
+    job_total_steps: int = 0
+    job_refusal: str = ""
+    job_error_code: str = ""
+    job_error_message: str = ""
+    job_error_hint: str = ""
+    job_output_path: str = ""
+    # Full path kept for the Export hand-off. The public field is the
+    # sandbox-relative (or file-name) string the page shows.
+    _job_output_path: str = ""
+    job_stalled: bool = False
+    # ui-v2 P2: TrainState follows EVERY UI job (one at a time), so the
+    # multi-run and export pages share the progress card, rail and reattach.
+    job_kind: str = "sft"  # "sft" | "multi_run" | "export"
+    job_run: int = 0  # multi-run: current run (1-based)
+    job_runs: int = 0  # multi-run: total runs
+    # Requirement 10: on failure, the last log lines next to the error code.
+    job_log_tail: list[str] = []
+    gpu_name: str = ""
+    # ui-v2 P1 fix round: set ONLY when this page opened onto a run it did not
+    # start (adopted mid-flight). Drives the single "Reattached…" banner — the
+    # old latest-ok/latest-warn banners fired "Recovered." after every normal
+    # finish, which was wrong framing.
+    reattach_notice: str = ""
+    _job_offset: int = 0
+    _last_step_epoch: float = 0.0
+    _stop_deadline: float = 0.0
+    _stop_pending: bool = False
+    _poll_running: bool = False
+    _step_time_ms_ema: float = 0.0
+    _step_samples: int = 0
+
+    # ---- Event handlers (stubs; backend hookup in Phase 3) -----------------
+
+    @rx.event
+    def set_job_refusal(self, message: str) -> None:
+        """Cap and redact a refusal.
+
+        A hand-written setter replaces Reflex's auto setter, so a client
+        that sets this field still goes through the cap.
+        """
+        if not message:
+            self.job_refusal = ""
+            return
+        self.job_refusal = _clip_refusal(message)
+
+    @rx.event
+    def refuse(self, message: str) -> None:
+        """Show a start refusal from another page's form (ui-v2 P2)."""
+        self.set_job_refusal(message)
+
+    @rx.event
+    def dismiss_refusal(self) -> None:
+        """Clear the start-refusal banner (ui-v2 P1)."""
+        self.job_refusal = ""
+
+    @rx.event
+    def refresh_gpu(self) -> None:
+        """Fill the side rail's GPU block from this machine's live readings.
+
+        Idle state shows DEVICE-WIDE usage (via pynvml → nvidia-smi): the
+        operator wants "the card has 2.4 GB in use", not the UI server's
+        own ~0 GB slice. During a run the step events (written by the CHILD
+        process) overwrite these fields with the training view.
+        """
+        try:
+            from .gpu_safety import get_gpu_status, get_system_gpu_readings
+
+            readings = get_system_gpu_readings()
+            status = get_gpu_status()
+            if readings is not None and readings.device_name:
+                self.gpu_name = readings.device_name
+            elif status.available:
+                self.gpu_name = status.device_name
+            else:
+                self.gpu_name = "No CUDA GPU"
+            if not self.job_id or self.run_state != "active":
+                if readings is not None:
+                    if readings.memory_total_gib > 0:
+                        self.vram_total_gb = round(readings.memory_total_gib, 1)
+                    self.vram_used_gb = round(readings.memory_used_gib, 2)
+                    if readings.temperature_c is not None:
+                        self.gpu_temp = float(readings.temperature_c)
+                else:
+                    if status.vram_total_gb and status.vram_total_gb > 0:
+                        self.vram_total_gb = round(float(status.vram_total_gb), 1)
+                    if status.vram_used_gb is not None:
+                        self.vram_used_gb = round(float(status.vram_used_gb), 2)
+                    if status.temperature_c is not None:
+                        self.gpu_temp = float(status.temperature_c)
+        except Exception:  # noqa: BLE001 — telemetry must never break the page
+            if not self.gpu_name:
+                self.gpu_name = "GPU status unavailable"
+
+    @rx.event
+    def start_training(self):
+        """Start an SFT run in a child process (ui-v2 P1).
+
+        Validation failures land in the refusal callout on screen (never a
+        fake spinner); a second concurrent start is refused the same way.
+        """
+        from .ui_jobs import JobSpec
+
+        self.job_refusal = ""
+        form_errors = _form_errors(self)
+        if form_errors:
+            self.job_refusal = _clip_refusal(
+                "Fix the highlighted fields first: " + "; ".join(form_errors)
+            )
+            return
+        # ui-v2 P3: every field maps to a real `backprop train` flag
+        # (ui_jobs._training_flags); the form shows the CLI's defaults.
+        spec = JobSpec(kind="sft", **_training_spec_fields(self))
+        return self._begin_job(spec)
+
+    @rx.event
+    def start_job(self, payload: dict):
+        """Start a multi-run or export job for the other pages (ui-v2 P2).
+
+        ``payload`` holds JobSpec fields; MultiRunState / ExportState
+        validate their forms, then hand off here so every job shares one
+        poller, one progress card and one reattach path.
+        """
+        from .ui_jobs import SERVER_ONLY_SPEC_FIELDS, JobSpec
+
+        self.job_refusal = ""
+        # This handler is reachable from the browser, so ``payload`` is
+        # untrusted: a client may set form fields only, never where the job
+        # writes (output_dir / scratch_root) or trust_remote_code.
+        allowed = set(JobSpec.__dataclass_fields__) - SERVER_ONLY_SPEC_FIELDS
+        spec_kwargs = {k: v for k, v in dict(payload).items() if k in allowed}
+        try:
+            spec = JobSpec(**spec_kwargs)
+        except TypeError as exc:
+            self.job_refusal = _clip_refusal(f"Could not start: {exc}")
+            return None
+        return self._begin_job(spec)
+
+    def _begin_job(self, spec):
+        """Spawn ``spec`` through the JobManager and reset the live state.
+
+        Returns the poller event, or None when the start was refused (the
+        reason lands in ``job_refusal``, on screen).
+        """
+        from .ui_jobs import JobRefusedError, JobValidationError, get_job_manager
+
+        try:
+            handle = get_job_manager().start(spec)
+        except (JobValidationError, JobRefusedError, NotImplementedError) as exc:
+            self.job_refusal = _clip_refusal(str(exc))
+            return None
+        except Exception as exc:  # noqa: BLE001 — spawn failure lands on screen
+            self.job_refusal = _clip_refusal(f"Could not start: {exc}")
+            return None
+        self.job_id = handle.job_id
+        self.job_kind = spec.kind
+        self.job_run = 0
+        self.job_runs = int(spec.runs) if spec.kind == "multi_run" else 0
+        self.job_phase = "queued"
+        if spec.kind == "multi_run":
+            self.job_total_steps = int(spec.runs) * int(spec.steps)
+        elif spec.kind in ("export", "calibrate"):
+            self.job_total_steps = 0
+        else:
+            self.job_total_steps = int(spec.steps)
+        self.job_error_code = ""
+        self.job_error_message = ""
+        self.job_error_hint = ""
+        self.job_output_path = ""
+        self._job_output_path = ""
+        self.job_log_tail = []
+        self.job_safety_reason = ""
+        self.job_stalled = False
+        self.run_state = "active"
+        self.current_step = 0
+        self.current_loss = 0.0
+        self.loss_history = []
+        self.ema_history = []
+        self.step_history = []
+        self.stop_requested = False
+        self.reattach_notice = ""
+        self.heartbeat_label = ""
+        self.eta_label = ""
+        self._step_time_ms_ema = 0.0
+        self._step_samples = 0
+        self._job_offset = 0
+        import time as _time
+
+        self._last_step_epoch = _time.time()
+        what = {
+            "multi_run": "Multi-run",
+            "export": "Export",
+            "calibrate": "Measurement",
+        }.get(spec.kind, "Run")
+        self.events = [
+            *self.events,
+            {
+                "t": _ts_now(),
+                "level": "info",
+                "msg": f"{what} {handle.job_id} started in a separate process.",
+            },
+        ]
+        return TrainState.poll_job
+
+    @rx.event
+    def attach_active_job(self):
+        """Adopt/finalize on mount (ui-v2 P1 fix round).
+
+        Two cases:
+        - This page already knows the job (same session after a reload): the
+          poller may have died with the old socket, so immediately check for
+          a terminal state on disk (fixes 'reload right after the end still
+          shows active + Stop'); if still live and no poller is running,
+          restart it.
+        - A fresh session opens mid-run: adopt the live job so the page
+          shows REAL progress instead of pretending idle. This is the ONLY
+          path that sets ``reattach_notice`` — the banner means 'this page
+          did not start this run', never 'your run finished'.
+        """
+        from .ui_jobs import get_job_manager
+
+        manager = get_job_manager()
+        if self.job_id:
+            if self.run_state == "active":
+                status = manager.status()
+                if status.get("status") in ("done", "stopped", "failed", "crashed"):
+                    self._finalize_job(status)
+                    return
+                if not self._poll_running:
+                    return TrainState.poll_job
+            return
+        status = manager.status()
+        jid = str(status.get("job_id") or "")
+        if status.get("status") != "active" or not jid:
+            return
+        # Adopt: replays events.jsonl from byte 0 so the chart/phase rebuild.
+        self.job_id = jid
+        self.job_kind = str(status.get("kind") or "sft")
+        self.run_state = "active"
+        self.job_phase = str(status.get("phase") or "training")
+        self.job_total_steps = int(status.get("total_steps") or 0)
+        self.current_step = int(status.get("step") or 0)
+        self._job_offset = 0
+        import time as _time
+
+        self._last_step_epoch = _time.time()
+        self.reattach_notice = (
+            f"Reattached to a run this page didn't start ({jid}). "
+            "Progress below is live; Stop and save works the same."
+        )
+        self.events = [
+            *self.events,
+            {"t": _ts_now(), "level": "info", "msg": self.reattach_notice},
+        ]
+        if not self._poll_running:
+            return TrainState.poll_job
+
+    @rx.event(background=True)
+    async def poll_job(self) -> None:
+        """Tail events.jsonl ~1/s and mirror it into the state (ui-v2 P1)."""
+        import asyncio
+        import time as _time
+
+        from .ui_jobs import get_job_manager
+
+        manager = get_job_manager()
+        async with self:
+            if self._poll_running:
+                return  # a second poller would race the byte offset
+            self._poll_running = True
+        try:
+            while True:
+                async with self:
+                    if not self.job_id:
+                        break
+                    rows, offset = manager.tail_events(self.job_id, self._job_offset)
+                    self._job_offset = offset
+                    for row in rows:
+                        if row.get("kind") == "step":
+                            self._last_step_epoch = _time.time()
+                            self.job_stalled = False
+                        self._apply_job_event(row)
+                # heartbeat: no step event for 120 s while active -> warn once
+                async with self:
+                    self._tick_live_labels()
+                    if (
+                        self.run_state == "active"
+                        and self.job_phase == "training"
+                        and not self.job_stalled
+                        and _time.time() - self._last_step_epoch > 120
+                    ):
+                        self.job_stalled = True
+                        self.events = [
+                            *self.events,
+                            {
+                                "t": _ts_now(),
+                                "level": "warn",
+                                "msg": "No training progress for 2 minutes — "
+                                "check GPU activity before assuming a wedge.",
+                            },
+                        ]
+                    status = manager.status()
+                    if status.get("status") in ("done", "stopped", "failed", "crashed"):
+                        self._finalize_job(status)
+                        break
+                    # Stop escalation: grace window expired and the child still
+                    # breathes -> tree kill (ui-v2 P1 cooperative-stop contract).
+                    if (
+                        self._stop_pending
+                        and _time.monotonic() > self._stop_deadline
+                        and manager.is_alive(self.job_id)
+                    ):
+                        self._stop_pending = False
+                        manager.hard_kill(self.job_id)
+                        self.events = [
+                            *self.events,
+                            {
+                                "t": _ts_now(),
+                                "level": "warn",
+                                "msg": "Grace expired — training tree force-killed.",
+                            },
+                        ]
+                await asyncio.sleep(1.0)
+        finally:
+            async with self:
+                self._poll_running = False
+
+    def _apply_job_event(self, row: dict) -> None:
+        """Fold one events.jsonl row into the visible state. Plain method —
+        called from the poller inside ``async with self``."""
+        kind = row.get("kind")
+        if kind == "phase":
+            phase = str(row.get("phase") or "")
+            if phase and phase != self.job_phase:
+                self.job_phase = phase
+                level = "ok" if phase == "done" else "info"
+                self.events = [
+                    *self.events,
+                    {"t": _ts_now(), "level": level, "msg": f"Phase: {phase}"},
+                ]
+        elif kind == "step":
+            self.current_step = int(row.get("step") or 0)
+            total = row.get("total_steps") or 0
+            if total:
+                self.job_total_steps = int(total)
+            loss = row.get("loss")
+            if isinstance(loss, (int, float)):
+                self.current_loss = float(loss)
+                self.loss_history = [*self.loss_history[-79:], float(loss)]
+                self.step_history = [
+                    *self.step_history[-79:],
+                    self.current_step,
+                ]
+                ema = row.get("ema_loss")
+                self.ema_history = [
+                    *self.ema_history[-79:],
+                    float(ema) if isinstance(ema, (int, float)) else float(loss),
+                ]
+            stp = row.get("step_time_ms")
+            if isinstance(stp, (int, float)) and stp > 0:
+                # EMA (alpha 0.35) of the per-step wall time feeds the ETA
+                # range; warm-up gate: need a few samples before quoting it.
+                if self._step_samples == 0:
+                    self._step_time_ms_ema = float(stp)
+                else:
+                    self._step_time_ms_ema = (
+                        0.35 * float(stp) + 0.65 * self._step_time_ms_ema
+                    )
+                self._step_samples += 1
+            vram = (
+                row.get("vram_device_used_gib")
+                or row.get("vram_reserved_gib")
+                or row.get("vram_alloc_gib")
+            )
+            if isinstance(vram, (int, float)):
+                self.vram_used_gb = round(float(vram), 2)
+            vram_total = row.get("vram_device_total_gib")
+            if isinstance(vram_total, (int, float)) and vram_total > 0:
+                self.vram_total_gb = round(float(vram_total), 1)
+            temp = row.get("temp_c")
+            if isinstance(temp, (int, float)) and temp:
+                self.gpu_temp = float(temp)
+        elif kind == "safety":
+            # --gpu-max-temp tripped: the child saves and stops (same path as
+            # the Stop button). Shown in the feed and in the stopped label.
+            self.job_safety_reason = str(row.get("reason") or "GPU temperature limit reached")
+            self.events = [
+                *self.events,
+                {"t": _ts_now(), "level": "warn", "msg": self.job_safety_reason},
+            ]
+        elif kind == "run":
+            self.job_run = int(row.get("run") or 0)
+            self.job_runs = int(row.get("runs") or self.job_runs or 0)
+            self.events = [
+                *self.events,
+                {
+                    "t": _ts_now(),
+                    "level": "info",
+                    "msg": f"Run {self.job_run} of {self.job_runs} started.",
+                },
+            ]
+        elif kind == "checkpoint":
+            self.events = [
+                *self.events,
+                {
+                    "t": _ts_now(),
+                    "level": "ok",
+                    # The folder name only: a full path wrapped to ~8 lines
+                    # in the 296px rail. "Saved to:" shows the full path.
+                    "msg": "Checkpoint saved: "
+                    + (Path(str(row.get("path") or "")).name or str(row.get("path") or "")),
+                },
+            ]
+        elif kind == "error":
+            self.job_error_code = str(row.get("code") or "RUNTIME_ERROR")
+            self.job_error_message = str(row.get("message") or "")
+            self.job_error_hint = str(row.get("hint") or "")
+            self.events = [
+                *self.events,
+                {
+                    "t": _ts_now(),
+                    "level": "err",
+                    "msg": f"{self.job_error_code}: {self.job_error_message[:200]}",
+                },
+            ]
+
+    def _tick_live_labels(self) -> None:
+        """Refresh the heartbeat + ETA labels (called once per poll tick).
+
+        Requirement 10 of the ui-v2 digest: the operator should always see
+        'last step N s ago' (staleness at a glance) and, after warm-up, a
+        RANGE ETA ('about 3–5 min left') derived from the step-time EMA —
+        a range stays honest when steps vary (compile, eval, save).
+        """
+        import time as _time
+
+        if self.run_state != "active":
+            return
+        ago = max(0, int(_time.time() - self._last_step_epoch))
+        self.heartbeat_label = (
+            f"last step {ago} s ago" if self.job_phase == "training" else ""
+        )
+        # Warm-up per the handoff: about 20 steps or 5% of the run, whichever
+        # comes first, and at least two step-time samples for the EMA (steps
+        # are logged every 10, so a 5-sample floor hid the ETA until step 50).
+        warm_step = min(20, max(1, int(self.job_total_steps * 0.05)))
+        if (
+            self._step_samples >= 2
+            and self.current_step >= warm_step
+            and self.job_total_steps > self.current_step > 0
+            and self._step_time_ms_ema > 0
+        ):
+            remaining = self.job_total_steps - self.current_step
+            eta_s = self._step_time_ms_ema * remaining / 1000.0
+            lo, hi = _fmt_eta_range(eta_s)
+            self.eta_label = f"about {lo}–{hi} left" if lo != hi else f"about {lo} left"
+        else:
+            self.eta_label = ""
+
+    def _finalize_job(self, status: dict) -> None:
+        """Terminal bookkeeping shared by the poller and the stopper."""
+        outcome = str(status.get("status") or "done")
+        if outcome in ("failed", "crashed"):
+            self.run_state = "error"
+        elif outcome == "stopped":
+            # Honest state: the rail chip + page read "stopped", not "done".
+            self.run_state = "stopped"
+        else:
+            self.run_state = "done"
+        self.stop_requested = False
+        self._stop_pending = False
+        self.heartbeat_label = ""
+        self.eta_label = ""
+        out_path = str(status.get("output_path") or "")
+        if out_path:
+            self._job_output_path = out_path
+            self.job_output_path = _display_output_path(out_path)
+        if outcome in ("failed", "crashed"):
+            self.job_log_tail = [
+                _redact_action(line)
+                for line in _read_log_tail(str(status.get("log_path") or ""))
+            ]
+        if self.job_kind == "calibrate":
+            labels = {
+                "done": "Measured. The estimate now uses this GPU's own numbers.",
+                "stopped": "Measurement cancelled.",
+                "failed": "The measurement could not be completed.",
+                "crashed": "The measurement process died unexpectedly (crashed).",
+            }
+            if outcome == "done":
+                self._refresh_estimate_now()
+        elif self.job_kind == "export":
+            labels = {
+                "done": "Export finished.",
+                "stopped": "Export cancelled.",
+                "failed": "Export failed.",
+                "crashed": "The export process died unexpectedly (crashed).",
+            }
+        elif self.job_kind == "multi_run":
+            labels = {
+                "done": "Multi-run completed.",
+                "stopped": "Stopped early — the runs merged so far were kept.",
+                "failed": "Multi-run failed.",
+                "crashed": "The multi-run process died unexpectedly (crashed).",
+            }
+        else:
+            labels = {
+                "done": "Run completed.",
+                "stopped": "Stopped early — the checkpoint was saved before the halt.",
+                "failed": "Run failed.",
+                "crashed": "The training process died unexpectedly (crashed).",
+            }
+        label = labels.get(outcome, outcome)
+        if (
+            outcome == "stopped"
+            and self.job_safety_reason
+            and self.job_kind not in ("export", "calibrate")
+        ):
+            label = (
+                f"Stopped by the GPU temperature limit ({self.job_safety_reason}). "
+                "The checkpoint was saved."
+            )
+        self.events = [
+            *self.events,
+            {
+                "t": _ts_now(),
+                "level": "ok" if outcome == "done" else ("warn" if outcome == "stopped" else "err"),
+                "msg": label,
+            },
+        ]
+
+    @rx.event
+    def stop_training(self) -> None:
+        """Stop and save checkpoint (ui-v2 P1).
+
+        Writes control.json (the child saves at the next step boundary) and
+        arms the escalation deadline; the background poller performs the
+        tree kill if the grace window expires. Kept as a FOREGROUND event so
+        it stays unit-testable and never blocks on the grace wait.
+        """
+        import time as _time
+
+        from .ui_jobs import get_job_manager
+
+        manager = get_job_manager()
+        if (
+            self.job_kind in ("export", "calibrate")
+            and self.job_id
+            and manager.is_alive(self.job_id)
+        ):
+            # No step boundary to save at: cancel kills the process tree now
+            # and records the outcome as stopped.
+            manager.cancel(self.job_id)
+            self.stop_requested = True
+            what = "export" if self.job_kind == "export" else "measurement"
+            self.events = [
+                *self.events,
+                {"t": _ts_now(), "level": "warn", "msg": f"Cancelling the {what}."},
+            ]
+            return
+        if self.job_id and manager.is_alive(self.job_id):
+            grace = manager.grace_window(self.job_id)
+            manager.request_stop(self.job_id)
+            self._stop_deadline = _time.monotonic() + grace
+            self._stop_pending = True
+            self.stop_requested = True
+            self.events = [
+                *self.events,
+                {
+                    "t": _ts_now(),
+                    "level": "warn",
+                    "msg": f"Stop requested — saving a checkpoint "
+                    f"(grace {int(grace)}s before a hard stop).",
+                },
+            ]
+        elif self.run_state in ("active", "loading", "paused"):
+            self.run_state = "idle"
+            self.stop_requested = False
+
+
+class MultiRunState(rx.State):
+    """Multi-Run surface state: config + num_runs, samples_per_run,
+    merge_mode, replay_fraction.
+
+    Config fields duplicate TrainState's by design (see TrainState docstring);
+    setter logic routes through the same module-level helpers.
+    """
+
+    # ---- Configuration form (mirrors TrainState; CLI defaults) -------------
+    preset: str = "qwen2.5-7b"
+    model: str = "Qwen/Qwen2.5-7B-Instruct"
+    model_error: str = ""
+    dataset_path: str = ""
+    dataset_path_error: str = ""
+    steps: int = 100
+    steps_error: str = ""
+    batch_size: str = "auto"
+    batch_size_error: str = ""
+    learning_rate: float = 2e-4
+    learning_rate_error: str = ""
+    lora_r: int = 256
+    lora_r_error: str = ""
+    lora_alpha: int = 512
+    lora_alpha_error: str = ""
+    lora_dropout: float = 0.05
+    lora_dropout_error: str = ""
+    target_modules: str = "all-linear"
+    target_modules_error: str = ""
+    train_mode: TrainMode = "qlora"
+    method: Method = "sft"
+    orpo_beta: float = 0.1
+    simpo_beta: float = 2.0
+    simpo_gamma: float = 1.0
+    kto_beta: float = 0.1
+    kto_desirable_weight: float = 1.0
+    kto_undesirable_weight: float = 1.0
+    method_param_error: str = ""
+    gpu_temp_threshold: int = 90
+    gpu_temp_threshold_error: str = ""
+    wandb_run_name: str = ""
+    wandb_run_name_error: str = ""
+    gradient_checkpointing: bool = True
+
+    # ---- The LoRA shape follows the GPU (as on Single run) -------------------
+    lora_follow_gpu: bool = True
+    lora_recommended: str = ""
+    lora_recommended_fits: bool = True
+    lora_shape_gb: dict[str, float] = {}
+    lora_free_gb: float = 0.0
+    _shape_seq: int = 0
+
+    # ---- Multi-Run specific ------------------------------------------------
+    num_runs: int = 3
+    num_runs_error: str = ""
+    samples_per_run: int = 500
+    samples_per_run_error: str = ""
+    merge_mode: MergeMode = "slao"
+    replay_fraction: float = 0.0
+    replay_fraction_error: str = ""
+
+    # ---- Live state --------------------------------------------------------
+    run_state: RunState = "idle"
+    current_run_index: int = 0
+    runs: list[dict] = []  # per-run summary (loss, step, status)
+    events: list[dict] = []
+
+    # ---- Setters (shared logic with TrainState via _apply_* helpers) -------
+
+    @rx.event
+    def set_model(self, value: str):
+        self.model, self.model_error = _apply_model(value)
+        self.preset = _preset_for_model(self.model)
+        return MultiRunState.refresh_shape
+
+    @rx.event
+    def set_preset(self, key: str):
+        """Fill the model. The LoRA shape then follows the GPU for it."""
+        for opt in model_preset_options():
+            if opt["key"] == key:
+                self.preset = key
+                self.model, self.model_error = opt["model_id"], ""
+                return MultiRunState.refresh_shape
+        self.preset = "custom"
+
+    @rx.event
+    def set_train_mode(self, value: str):
+        # A multi-run merges LoRA adapters: QLoRA or LoRA, never full.
+        if value in ("qlora", "lora"):
+            self.train_mode = value  # type: ignore[assignment]
+            return MultiRunState.refresh_shape
+
+    @rx.event(background=True)
+    async def refresh_shape(self):
+        """What each LoRA shape needs for this model and which one fits the
+        GPU; applied while the shape follows the GPU."""
+        import asyncio
+
+        from .ui_jobs import lora_shape_options
+
+        async with self:
+            self._shape_seq += 1
+            seq = self._shape_seq
+            model = self.model
+            base_4bit = self.train_mode != "lora"
+            checkpointing = bool(self.gradient_checkpointing)
+        options = await asyncio.to_thread(
+            lambda: lora_shape_options(
+                model, base_4bit=base_4bit, gradient_checkpointing=checkpointing
+            )
+        )
+        async with self:
+            if seq != self._shape_seq:
+                return
+            self.lora_shape_gb = {
+                str(k): float(v) for k, v in (options.get("shapes") or {}).items()
+            }
+            self.lora_free_gb = float(options.get("free_gb") or 0.0)
+            self.lora_recommended = str(options.get("recommended") or "")
+            self.lora_recommended_fits = bool(options.get("fits", True))
+            if self.lora_follow_gpu and self.lora_recommended in LORA_SHAPES:
+                self.lora_r, self.lora_alpha, self.target_modules = LORA_SHAPES[
+                    self.lora_recommended
+                ]
+                self.lora_r_error = self.lora_alpha_error = self.target_modules_error = ""
+
+    @rx.event
+    def follow_gpu_shape(self):
+        """Back to the shape that follows the GPU."""
+        self.lora_follow_gpu = True
+        return MultiRunState.refresh_shape
+
+    @rx.var
+    def lora_caption(self) -> str:
+        return _lora_caption(
+            self.lora_shape, self.lora_follow_gpu, self.lora_recommended,
+            self.lora_recommended_fits, self.lora_shape_gb, self.lora_free_gb,
+        )
+
+    @rx.var
+    def lora_gb_quality(self) -> str:
+        return _fmt_shape_gb(self.lora_shape_gb.get("quality"))
+
+    @rx.var
+    def lora_gb_balanced(self) -> str:
+        return _fmt_shape_gb(self.lora_shape_gb.get("balanced"))
+
+    @rx.var
+    def lora_gb_fast(self) -> str:
+        return _fmt_shape_gb(self.lora_shape_gb.get("fast"))
+
+    @rx.var
+    def lora_can_follow_gpu(self) -> bool:
+        return (not self.lora_follow_gpu) and self.lora_recommended != ""
+
+    @rx.event
+    def set_method(self, value: str) -> None:
+        if value in _METHOD_KEYS:
+            self.method = value  # type: ignore[assignment]
+            self.method_param_error = ""
+
+    @rx.event
+    def set_method_param(self, key: str, value: str | float) -> None:
+        if key not in METHOD_DEFAULTS:
+            return
+        f, err = _clamp_float(key.replace("_", " "), value, 1e-6, _METHOD_PARAM_MAX)
+        if f is not None:
+            setattr(self, key, f)
+        self.method_param_error = err
+
+    @rx.event
+    def apply_lora_shape(self, shape: str) -> None:
+        """The user picked a shape: it stays, whatever the GPU would fit."""
+        if shape in LORA_SHAPES:
+            self.lora_follow_gpu = False
+            self.lora_r, self.lora_alpha, self.target_modules = LORA_SHAPES[shape]
+            self.lora_r_error = self.lora_alpha_error = self.target_modules_error = ""
+
+    @rx.var
+    def lora_shape(self) -> str:
+        return _lora_shape_of(self.lora_r, self.lora_alpha, self.target_modules)
+
+    @rx.var
+    def preset_note(self) -> str:
+        for opt in model_preset_options():
+            if opt["key"] == self.preset:
+                return opt["note"]
+        return "Any Hugging Face model id (org/name) or a local model folder."
+
+    @rx.var
+    def dataset_file_name(self) -> str:
+        """The selected dataset's file name: the path field is too narrow to
+        show the end of a long path."""
+        return _file_name(self.dataset_path)
+
+    @rx.var
+    def method_data_hint(self) -> str:
+        return METHOD_DATA_HINTS.get(self.method, METHOD_DATA_HINTS["sft"])
+
+    @rx.var
+    def is_full_ft(self) -> bool:
+        return False
 
     @rx.event
     def set_dataset_path(self, value: str) -> None:
@@ -652,6 +2519,8 @@ class TrainState(rx.State):
     def set_lora_r(self, value: str | int) -> None:
         n, err = _clamp_int("LoRA rank", value, _LORA_R_MIN, _LORA_R_MAX)
         if n is not None:
+            if n != self.lora_r:
+                self.lora_follow_gpu = False
             self.lora_r = n
         self.lora_r_error = err
 
@@ -659,6 +2528,8 @@ class TrainState(rx.State):
     def set_lora_alpha(self, value: str | int) -> None:
         n, err = _clamp_int("LoRA alpha", value, _LORA_ALPHA_MIN, _LORA_ALPHA_MAX)
         if n is not None:
+            if n != self.lora_alpha:
+                self.lora_follow_gpu = False
             self.lora_alpha = n
         self.lora_alpha_error = err
 
@@ -675,13 +2546,10 @@ class TrainState(rx.State):
     def set_target_modules(self, value: str) -> None:
         new, err = _apply_target_modules(value)
         if new is not None:
+            if new != self.target_modules:
+                self.lora_follow_gpu = False
             self.target_modules = new
         self.target_modules_error = err
-
-    @rx.event
-    def set_quantization(self, value: str) -> None:
-        if value in ("4-bit", "8-bit", "16-bit"):
-            self.quantization = value  # type: ignore[assignment]
 
     @rx.event
     def set_gpu_temp_threshold(self, value: str | int) -> None:
@@ -704,163 +2572,6 @@ class TrainState(rx.State):
         self.gradient_checkpointing = bool(value)
 
     @rx.event
-    def set_flash_attention(self, value: bool) -> None:
-        self.flash_attention = bool(value)
-
-    # ---- Event handlers (stubs; backend hookup in Phase 3) -----------------
-
-    @rx.event
-    def start_training(self) -> None:
-        """Handle the "Start training" button — honesty floor (CLIUI-B-001).
-
-        UI-driven training is NOT wired yet: the real background-task hookup
-        (a single ``Trainer.train(...)`` dispatched via ``@rx.event(
-        background=True)``) is CLIUI-B-002, deferred to the feature pass.
-
-        Pre-fix this stub flipped ``run_state`` to ``loading`` and appended a
-        ``[stub] … clicked`` event — presenting a permanent spinner and the
-        illusion of a live run that never started. Because the README
-        advertises UI training, that fake loading state was an actively
-        misleading surface (the Stage B UI honesty-floor finding). The handler
-        now stays at ``idle`` (no spinner) and surfaces ``cli_notice`` — an
-        operator-facing message pointing at the ``backprop train`` shell
-        command that works today. The breadcrumb is appended (not assigned) so
-        repeated clicks don't erase prior log lines.
-        """
-        self.cli_notice = _CLI_NOTICE_TRAIN
-        self.events = [
-            *self.events,
-            {
-                "t": "00:00:00",
-                "level": "info",
-                "msg": "UI training not wired yet — use `backprop train`.",
-            },
-        ]
-
-    @rx.event
-    def stop_training(self) -> None:
-        """Stub handler for "Stop / pause" button."""
-        if self.run_state in ("active", "loading", "paused"):
-            self.run_state = "idle"
-            self.events = [
-                *self.events,
-                {"t": "00:00:00", "level": "info", "msg": "[stub] training stopped"},
-            ]
-
-
-class MultiRunState(rx.State):
-    """Multi-Run surface state: config + num_runs, samples_per_run,
-    merge_mode, replay_fraction.
-
-    Config fields duplicate TrainState's by design (see TrainState docstring);
-    setter logic routes through the same module-level helpers.
-    """
-
-    # ---- Configuration form (mirrors TrainState) ---------------------------
-    model: str = "Qwen/Qwen2.5-7B-Instruct"
-    model_error: str = ""
-    dataset_path: str = ""
-    dataset_path_error: str = ""
-    steps: int = 100
-    steps_error: str = ""
-    batch_size: str = "auto"
-    batch_size_error: str = ""
-    learning_rate: float = 2e-4
-    learning_rate_error: str = ""
-    lora_r: int = 16
-    lora_r_error: str = ""
-    lora_alpha: int = 32
-    lora_alpha_error: str = ""
-    lora_dropout: float = 0.05
-    lora_dropout_error: str = ""
-    target_modules: str = "q_proj, k_proj, v_proj, o_proj"
-    target_modules_error: str = ""
-    quantization: Quantization = "4-bit"
-
-    # ---- Multi-Run specific ------------------------------------------------
-    num_runs: int = 3
-    num_runs_error: str = ""
-    samples_per_run: int = 500
-    samples_per_run_error: str = ""
-    merge_mode: MergeMode = "slao"
-    replay_fraction: float = 0.0
-    replay_fraction_error: str = ""
-
-    # ---- Live state --------------------------------------------------------
-    run_state: RunState = "idle"
-    current_run_index: int = 0
-    runs: list[dict] = []  # per-run summary (loss, step, status)
-    # CLIUI-B-001 (Stage C UI honesty floor): see TrainState.cli_notice.
-    cli_notice: str = ""
-    events: list[dict] = []
-
-    # ---- Setters (shared logic with TrainState via _apply_* helpers) -------
-
-    @rx.event
-    def set_model(self, value: str) -> None:
-        self.model, self.model_error = _apply_model(value)
-
-    @rx.event
-    def set_dataset_path(self, value: str) -> None:
-        self.dataset_path, self.dataset_path_error = _validate_ui_path(value)
-
-    @rx.event
-    def set_steps(self, value: str | int) -> None:
-        n, err = _clamp_int("Steps", value, _STEPS_MIN, _STEPS_MAX)
-        if n is not None:
-            self.steps = n
-        self.steps_error = err
-
-    @rx.event
-    def set_batch_size(self, value: str) -> None:
-        new, err = _apply_batch_size(value)
-        if new is not None:
-            self.batch_size = new
-        self.batch_size_error = err
-
-    @rx.event
-    def set_learning_rate(self, value: str | float) -> None:
-        f, err = _clamp_float("Learning rate", value, _LR_MIN, _LR_MAX)
-        if f is not None:
-            self.learning_rate = f
-        self.learning_rate_error = err
-
-    @rx.event
-    def set_lora_r(self, value: str | int) -> None:
-        n, err = _clamp_int("LoRA rank", value, _LORA_R_MIN, _LORA_R_MAX)
-        if n is not None:
-            self.lora_r = n
-        self.lora_r_error = err
-
-    @rx.event
-    def set_lora_alpha(self, value: str | int) -> None:
-        n, err = _clamp_int("LoRA alpha", value, _LORA_ALPHA_MIN, _LORA_ALPHA_MAX)
-        if n is not None:
-            self.lora_alpha = n
-        self.lora_alpha_error = err
-
-    @rx.event
-    def set_lora_dropout(self, value: str | float) -> None:
-        f, err = _clamp_float(
-            "Dropout", value, _LORA_DROPOUT_MIN, _LORA_DROPOUT_MAX
-        )
-        if f is not None:
-            self.lora_dropout = f
-        self.lora_dropout_error = err
-
-    @rx.event
-    def set_target_modules(self, value: str) -> None:
-        new, err = _apply_target_modules(value)
-        if new is not None:
-            self.target_modules = new
-        self.target_modules_error = err
-
-    @rx.event
-    def set_quantization(self, value: str) -> None:
-        if value in ("4-bit", "8-bit", "16-bit"):
-            self.quantization = value  # type: ignore[assignment]
-
-    @rx.event
     def set_num_runs(self, value: str | int) -> None:
         n, err = _clamp_int("Num runs", value, _NUM_RUNS_MIN, _NUM_RUNS_MAX)
         if n is not None:
@@ -878,7 +2589,7 @@ class MultiRunState(rx.State):
 
     @rx.event
     def set_merge_mode(self, value: str) -> None:
-        if value in ("slao", "weighted", "ties"):
+        if value in ("slao", "simple", "ties"):
             self.merge_mode = value  # type: ignore[assignment]
 
     @rx.event
@@ -889,25 +2600,27 @@ class MultiRunState(rx.State):
         self.replay_fraction_error = err
 
     @rx.event
-    def start_multi_run(self) -> None:
-        """Handle the "Start multi-run" button — honesty floor (CLIUI-B-001).
+    def start_multi_run(self):
+        """Start a multi-run job (ui-v2 P2) through the shared job state.
 
-        Mirrors ``TrainState.start_training``: no fake loading spinner (the
-        real SLAO-sweep hookup is deferred to the feature pass), an
-        operator-facing ``cli_notice`` pointing at ``backprop multi-run``.
-        CLIUI-B-009: the breadcrumb is now APPENDED (not assigned) so the shape
-        matches ``start_training`` — the pre-fix ``self.events = [...]`` form
-        overwrote any prior log lines.
+        The form's own errors are refused on screen first; the JobManager
+        then applies the server-side checks (sandbox, caps, one job at a
+        time) and TrainState follows the job like any other.
         """
-        self.cli_notice = _CLI_NOTICE_MULTI_RUN
-        self.events = [
-            *self.events,
-            {
-                "t": "00:00:00",
-                "level": "info",
-                "msg": "UI multi-run not wired yet — use `backprop multi-run`.",
-            },
+        errors = _form_errors(self) + [
+            err for err in (self.num_runs_error, self.samples_per_run_error) if err
         ]
+        if errors:
+            return TrainState.refuse("Fix the highlighted fields first: " + "; ".join(errors))
+        return TrainState.start_job(
+            {
+                "kind": "multi_run",
+                **_training_spec_fields(self),
+                "runs": int(self.num_runs),
+                "samples": int(self.samples_per_run),
+                "merge": str(self.merge_mode),
+            }
+        )
 
 
 class ExportState(rx.State):
@@ -921,7 +2634,7 @@ class ExportState(rx.State):
     source_model_path: str = ""
     source_model_path_error: str = ""
     format: ExportFormat = "lora"
-    gguf_quant: GgufQuant = "q4_K_M"
+    gguf_quant: GgufQuant = "q4_k_m"
     ollama_register: bool = False
     ollama_name: str = ""
     ollama_name_error: str = ""
@@ -933,18 +2646,15 @@ class ExportState(rx.State):
     hub_private: bool = True
     hub_branch: str = "main"
     hub_branch_error: str = ""
-    # UI-A-001 (Wave A1 CRITICAL): the raw HF token is held in a BACKEND-only
-    # var (``_``-prefix → Reflex never serializes it into the client WS state
-    # bundle). Pre-fix ``hub_token`` was a public (base_vars) var bound
-    # two-way to a type=password input, so the live write-scoped credential
-    # round-tripped to the browser on every keystroke; the password mask was
-    # visual only. The input is now write-only: the setter populates the
-    # backend var but the field does NOT bind ``value=`` back (drop the
-    # controlled-input round-trip). ``hub_token_set`` is a public BOOL mirror
-    # so the form can show a "token set" affordance without echoing the
-    # secret. ``hub_token_error`` stays public — it's an operator-facing
-    # validation string, never the credential.
-    _hub_token: str = ""  # nosec B105 — backend-only secret store, not a credential literal
+    # The raw HF token is NOT a state var of any kind. Reflex pickles every
+    # var of a state, backend (``_``-prefixed) vars included, to
+    # ``<workdir>/.states/*.pkl`` (its default disk state manager), so a token
+    # held on the state was written to disk in the clear and stayed there
+    # after the UI stopped (external review 2026-10-02, C-1). It lives in
+    # process memory only, in ``_HUB_TOKENS``, keyed by the browser session.
+    # The input is write-only (no ``value=`` binding), ``hub_token_set`` is a
+    # public BOOL mirror so the form can show "token set" without the secret,
+    # and ``hub_token_error`` is an operator-facing validation string.
     hub_token_set: bool = False
     hub_token_error: str = ""
     hub_status: str = ""  # "" / "pushing" / "done" / "error"
@@ -957,7 +2667,9 @@ class ExportState(rx.State):
     # the inline ``--token`` argument). The token-file path is mutually
     # exclusive with ``hub_token``; ``push_to_hub`` enforces the precedence.
     hub_include_base: bool = False
+    # File name only. The resolved path is ``_hub_token_file_path``.
     hub_token_file_path: str = ""
+    _hub_token_file_path: str = ""
     hub_token_file_path_error: str = ""
 
     # ---- Validated path / name setters (FRONTEND-A-002) --------------------
@@ -976,7 +2688,7 @@ class ExportState(rx.State):
 
     @rx.event
     def set_gguf_quant(self, value: str) -> None:
-        if value in ("q2_K", "q3_K_M", "q4_K_M", "q5_K_M", "q6_K", "q8_0"):
+        if value in ("f16", "q8_0", "q5_k_m", "q4_k_m", "q4_0", "q2_k"):
             self.gguf_quant = value  # type: ignore[assignment]
 
     @rx.event
@@ -1010,33 +2722,33 @@ class ExportState(rx.State):
 
     # Live state.
     export_state: RunState = "idle"
-    output_path: str = ""
-    # CLIUI-B-001 (Stage C UI honesty floor): see TrainState.cli_notice.
-    cli_notice: str = ""
     events: list[dict] = []
 
     @rx.event
-    def start_export(self) -> None:
-        """Handle the "Export" button — honesty floor (CLIUI-B-001).
+    def start_export(self):
+        """Start an export job (ui-v2 P2) through the shared job state.
 
-        Mirrors ``TrainState.start_training``: no fake loading spinner (the
-        real export hookup is deferred to the feature pass), an operator-facing
-        ``cli_notice`` pointing at ``backprop export``. CLIUI-B-009: the
-        breadcrumb is APPENDED (not assigned) to match ``start_training``.
-
-        NOTE: this is the LOCAL export-to-disk path. The HuggingFace Hub push
-        (``push_to_hub`` below) is a SEPARATE, fully-wired handler and is NOT
-        affected by this honesty floor.
+        This is the LOCAL export-to-disk path; the HuggingFace Hub push
+        (``push_to_hub`` below) is a separate handler.
         """
-        self.cli_notice = _CLI_NOTICE_EXPORT
-        self.events = [
-            *self.events,
-            {
-                "t": "00:00:00",
-                "level": "info",
-                "msg": "UI export not wired yet — use `backprop export`.",
-            },
+        errors = [
+            err for err in (self.source_model_path_error, self.ollama_name_error) if err
         ]
+        if errors:
+            return TrainState.refuse("Fix the highlighted fields first: " + "; ".join(errors))
+        return TrainState.start_job(
+            {
+                "kind": "export",
+                "source_path": self.source_model_path,
+                "export_format": str(self.format),
+                "quantization": str(self.gguf_quant),
+                "ollama_name": (
+                    self.ollama_name
+                    if self.ollama_register and self.format == "gguf"
+                    else ""
+                ),
+            }
+        )
 
     # ---- HuggingFace Hub push setters + handler (FRONTEND-11) --------------
 
@@ -1110,16 +2822,10 @@ class ExportState(rx.State):
         the file-mode check + POSIX-warning + empty-file error stay in one
         place.
 
-        UI-A-001: this is the path to READ an existing user-owned credential
-        file, NOT a UI WRITE target — so it is validated via
-        ``_validate_token_file_path`` (expanduser + resolve + require an
-        existing regular file + reject NUL bytes), NOT against the UI output
-        sandbox (``get_ui_output_dir()``). The prior ``_validate_ui_path``
-        forced the file under ``~/.backpropagate/ui-outputs``, which made the
-        documented placeholder location ``~/.config/backpropagate/hf-token``
-        (a UI-output forbidden base) impossible to enter — the field was
-        unusable. Mirrors the CLI's ``_read_hub_token_file`` intent, which
-        does a plain ``Path(path_str).expanduser()`` with no write-sandbox.
+        The file must resolve inside ``~/.backpropagate/`` with no link on
+        the way. The public field stores the file name only; the resolved
+        path stays in ``_hub_token_file_path`` and is what ``push_to_hub``
+        reads. Error text contains no path.
 
         Mutual exclusion with ``hub_token`` is enforced at push time
         (the inline token wins the field-clear when both are set; the
@@ -1127,28 +2833,46 @@ class ExportState(rx.State):
         """
         if not value or not value.strip():
             self.hub_token_file_path = ""  # nosec B105 — path sentinel, not a password
+            self._hub_token_file_path = ""  # nosec B105 — path sentinel, not a password
             self.hub_token_file_path_error = ""  # nosec B105 — error-message sentinel, not a password
             return
         cleaned, err = _validate_token_file_path(value)
-        self.hub_token_file_path = cleaned
-        self.hub_token_file_path_error = err
+        if err or not cleaned:
+            self.hub_token_file_path = ""  # nosec B105 — path sentinel, not a password
+            self._hub_token_file_path = ""  # nosec B105 — path sentinel, not a password
+            self.hub_token_file_path_error = err
+            return
+        self._hub_token_file_path = cleaned
+        self.hub_token_file_path = Path(cleaned).name
+        self.hub_token_file_path_error = ""  # nosec B105 — error-message clear, not a credential
+
+    def _hub_session(self) -> str:
+        """The browser session this state belongs to (the token store's key)."""
+        try:
+            return str(self.router.session.client_token or "")
+        except Exception:  # noqa: BLE001 - a state built without a router (tests)
+            return ""
+
+    def _hub_token_value(self) -> str:
+        """The inline token for this session, from process memory."""
+        return _hub_token_get(self._hub_session())
 
     @rx.event
     def set_hub_token(self, value: str) -> None:
-        """Set the HF API token (UI-A-001: write-only into a backend var).
+        """Set the HF API token (write-only, process memory only).
 
         The input is write-only — the form does NOT bind ``value=`` back to
         this field, so the raw secret never round-trips to the client. The
-        value lives ONLY in the backend var ``self._hub_token`` (never in
-        base_vars / the WS bundle), is never logged, never serialized to run
-        history, never echoed in error messages. ``_hub_token`` clears after
-        a successful push to limit exposure. ``hub_token_set`` is a public
-        bool mirror so the form can render a "token set" affordance without
-        exposing the credential.
+        value is kept in ``_HUB_TOKENS`` (process memory), never in a state
+        var: Reflex writes every state var to disk. It is never logged, never
+        serialized to run history, never echoed in error messages, and it is
+        dropped after a successful push and when the UI stops.
+        ``hub_token_set`` is a public bool mirror so the form can render a
+        "token set" affordance without exposing the credential.
         """
         cleaned = (value or "").strip()
         if not cleaned:
-            self._hub_token = ""  # nosec B105 — backend-var clear, not a credential literal
+            _hub_token_put(self._hub_session(), "")
             self.hub_token_set = False
             self.hub_token_error = ""  # nosec B105 — error-message clear, not a credential literal
             return
@@ -1160,7 +2884,7 @@ class ExportState(rx.State):
             self.hub_token_error = "Token doesn't look like an HF token (20-200 chars expected)"  # nosec B105 — operator-facing validation message, not a credential
             self.hub_token_set = False
             return
-        self._hub_token = cleaned  # nosec B105 — backend-only secret store
+        _hub_token_put(self._hub_session(), cleaned)
         self.hub_token_set = True
         self.hub_token_error = ""  # nosec B105 — error-message clear, not a credential literal
 
@@ -1193,9 +2917,20 @@ class ExportState(rx.State):
         # FRONTEND-F-004: mutual-exclusion + at-least-one check on the two
         # token surfaces. Mirrors the CLI's `--token` vs `--token-file`
         # contract in cmd_push (cli.py ~3411).
-        inline_token_set = bool(self._hub_token) and not self.hub_token_error
+        inline_token = self._hub_token_value()
+        if self.hub_token_set and not inline_token:
+            # The UI was restarted (or the token was dropped to make room):
+            # the page still says "token set" but the memory-only token is gone.
+            self.hub_token_set = False
+            self.hub_status = "error"
+            self.hub_message = (
+                "Enter the HuggingFace token again: it is kept in memory only "
+                "and is no longer available."
+            )
+            return
+        inline_token_set = bool(inline_token) and not self.hub_token_error
         token_file_set = (
-            bool(self.hub_token_file_path) and not self.hub_token_file_path_error
+            bool(self._hub_token_file_path) and not self.hub_token_file_path_error
         )
         if inline_token_set and token_file_set:
             self.hub_status = "error"
@@ -1220,6 +2955,24 @@ class ExportState(rx.State):
             self.hub_status = "error"
             self.hub_message = "Fix the Token-file path error before pushing."
             return
+        # Re-check at push time. The setter's answer can go stale if the
+        # directory is replaced with a link after it was accepted.
+        if not _resolves_inside_output(Path(self.source_model_path)):
+            self.hub_status = "error"
+            self.hub_message = (
+                "The source folder must stay inside the UI output folder."
+            )
+            return
+        if token_file_set:
+            checked, token_err = _validate_token_file_path(self._hub_token_file_path)
+            if token_err or not checked:
+                self._hub_token_file_path = ""  # nosec B105 — path sentinel, not a password
+                self.hub_token_file_path = ""  # nosec B105 — path sentinel, not a password
+                self.hub_token_file_path_error = token_err or _TOKEN_FILE_REFUSAL
+                self.hub_status = "error"
+                self.hub_message = self.hub_token_file_path_error
+                return
+            self._hub_token_file_path = checked
 
         self.hub_status = "pushing"
         self.hub_message = (
@@ -1237,11 +2990,11 @@ class ExportState(rx.State):
                 from .cli import _read_hub_token_file
 
                 resolved_token = _read_hub_token_file(
-                    self.hub_token_file_path,
+                    self._hub_token_file_path,
                     flag_name="--token-file (UI)",
                 )
             else:
-                resolved_token = self._hub_token
+                resolved_token = inline_token
 
             _push(
                 local_path=self.source_model_path,
@@ -1256,8 +3009,8 @@ class ExportState(rx.State):
                 f"Pushed to https://huggingface.co/{self.hub_repo_id} "
                 f"on branch {self.hub_branch or 'main'}."
             )
-            # Clear token after successful push (UI-A-001: backend var).
-            self._hub_token = ""  # nosec B105 — token wipe after push, not a credential literal
+            # Drop the token after a successful push.
+            _hub_token_put(self._hub_session(), "")
             self.hub_token_set = False
             # FRONTEND-F-004: the token-file PATH itself is not a credential
             # — it's a reference to a file the operator manages outside
@@ -1295,6 +3048,88 @@ class ExportState(rx.State):
         self.hub_message = ""
 
 
+# The uploaded file, read once (``dataset_prep.DatasetSummary``), so a changed
+# clean-up setting recounts without reading the file again. It is kept here and
+# not in the Reflex state on purpose: the state is written to disk after every
+# event, and the summary of a large file is megabytes. The key is the file's
+# identity, so a new upload under the same name is read again.
+_SUMMARY_CACHE: dict[tuple[str, int, int, str], DatasetSummary] = {}
+_SUMMARY_CACHE_MAX = 4
+_SUMMARY_LOCK = threading.Lock()
+
+
+def _dataset_summary(path: str, format_hint: str) -> DatasetSummary:
+    """The summary of ``path`` read as ``format_hint``. Raises what
+    ``dataset_prep.summarise_dataset`` raises, or ``OSError`` for a file that
+    is gone."""
+    from .dataset_prep import summarise_dataset
+
+    stat = Path(path).stat()
+    key = (path, stat.st_mtime_ns, stat.st_size, format_hint)
+    with _SUMMARY_LOCK:
+        hit = _SUMMARY_CACHE.get(key)
+    if hit is not None:
+        return hit
+    summary = summarise_dataset(path, format_hint)
+    with _SUMMARY_LOCK:
+        while len(_SUMMARY_CACHE) >= _SUMMARY_CACHE_MAX:
+            _SUMMARY_CACHE.pop(next(iter(_SUMMARY_CACHE)))
+        _SUMMARY_CACHE[key] = summary
+    return summary
+
+
+# How many ``name``, ``name-2``, ``name-3`` ... attempts before an upload
+# with a colliding name is refused. Tests patch this down.
+_UPLOAD_NAME_ATTEMPTS = 100
+
+
+def _exclusive_write(path: Path, data: bytes) -> bool:
+    """Create ``path`` and write ``data``. False if the name is already taken.
+
+    ``O_EXCL`` so two uploads of the same name cannot overwrite each other.
+    A write error removes the partial file and is re-raised.
+    """
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    try:
+        fd = os.open(os.fspath(path), flags)
+    except FileExistsError:
+        return False
+    try:
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                break
+            view = view[written:]
+    except OSError:
+        os.close(fd)
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        raise
+    os.close(fd)
+    return True
+
+
+def _store_upload(upload_dir: Path, safe_name: str, data: bytes) -> Path | None:
+    """Store ``data`` under ``safe_name``, or ``stem-2.suffix`` and so on.
+
+    Returns the path written, or None when every attempt found an existing
+    file. The visible name stays a real file name, never a random hash.
+    """
+    stem = Path(safe_name).stem
+    suffix = Path(safe_name).suffix
+    for index in range(1, _UPLOAD_NAME_ATTEMPTS + 1):
+        candidate_name = safe_name if index == 1 else f"{stem}-{index}{suffix}"
+        candidate = upload_dir / candidate_name
+        if _exclusive_write(candidate, data):
+            return candidate
+    return None
+
+
 class DatasetState(rx.State):
     """Dataset surface state: upload, format detect, preview, dedup config."""
 
@@ -1309,7 +3144,11 @@ class DatasetState(rx.State):
     upload_error: str = ""
     upload_count: int = 0  # per-session cap
     detected_format: str = ""
-    preview_records: list[dict] = []
+    # The first examples as the trainer reads them: ``number`` / ``tokens`` /
+    # ``text`` (see ``dataset_prep.DatasetSummary.preview``).
+    preview_records: list[dict[str, str]] = []
+    # Why the page cannot look inside the uploaded file (it is still uploaded).
+    inspect_note: str = ""
 
     # FRONTEND-B-013 / UI-A-002: backend-computed basename so the UI never has
     # to split the full path on the client AND the full path (with home
@@ -1333,23 +3172,112 @@ class DatasetState(rx.State):
     # Format hint — operator can override the auto-detect when it guesses wrong.
     format_hint: DatasetFormatHint = "auto"
 
-    # Dedup + filter knobs.
+    # The clean-up settings. They decide what "Save a cleaned copy" writes;
+    # the counts below update as they change. ``max_tokens`` 0 means no upper
+    # limit, so nothing is removed for length until the user asks for it.
     dedup_enabled: bool = True
     drop_empty: bool = True
     apply_curriculum: bool = False
     min_tokens: int = 0
     min_tokens_error: str = ""
-    max_tokens: int = 2048
+    max_tokens: int = 0
     max_tokens_error: str = ""
 
+    # What the uploaded file contains (``dataset_prep.DatasetSummary``, the
+    # same token figure ``backprop validate-dataset`` reports).
     record_count: int = 0
     dedup_hits: int = 0
-    # FRONTEND-F-005 (v1.4 Wave 6b features): plumb the Stats-grid value
-    # that dataset.py was hardcoding as '—'. The figure comes from
-    # ``backpropagate.datasets.get_dataset_stats`` during the upload
-    # handler — same computation the CLI emits, just thread it to the UI
-    # state so the grid doesn't drift from the backend truth.
     avg_tokens: int = 0
+    shortest_tokens: int = 0
+    longest_tokens: int = 0
+    skipped_lines: int = 0
+
+    # What the clean-up settings would do to it.
+    kept_count: int = 0
+    removed_duplicate: int = 0
+    removed_empty: int = 0
+    removed_short: int = 0
+    removed_long: int = 0
+
+    # The cleaned copy. Its path is backend-only for the same reason the
+    # upload's is (UI-A-002); the client sees the file name and the count.
+    _prepared_path: str = ""
+    prepared_count: int = 0
+    prepare_error: str = ""
+
+    @rx.var
+    def prepared_name(self) -> str:
+        """The cleaned copy's file name, or "" when there is none."""
+        return Path(self._prepared_path).name if self._prepared_path else ""
+
+    @rx.var
+    def removed_count(self) -> int:
+        return (
+            self.removed_duplicate + self.removed_empty + self.removed_short + self.removed_long
+        )
+
+    @rx.var
+    def stat_text(self) -> dict[str, str]:
+        """The Stats numbers as they are shown: thousands separated."""
+        return {
+            "examples": f"{self.record_count:,}",
+            "repeats": f"{self.dedup_hits:,}",
+            "average": f"{self.avg_tokens:,}",
+            "shortest": f"{self.shortest_tokens:,}",
+            "longest": f"{self.longest_tokens:,}",
+        }
+
+    @rx.var
+    def skipped_note(self) -> str:
+        """Lines of the file that are not an example, or "" when all are."""
+        if not self.skipped_lines:
+            return ""
+        was = "line was" if self.skipped_lines == 1 else "lines were"
+        return (
+            f"{self.skipped_lines:,} {was} skipped: not a JSON example. "
+            "Training skips them too."
+        )
+
+    @rx.var
+    def cleanup_summary(self) -> str:
+        """One sentence: what the settings keep, and what they remove."""
+        if not self._uploaded_path:
+            return "Upload a file to see what these settings would remove."
+        if self.inspect_note or self.record_count == 0:
+            return ""
+        total = f"{self.record_count:,}"
+        parts = []
+        if self.removed_duplicate:
+            parts.append(_count(self.removed_duplicate, "repeat"))
+        if self.removed_empty:
+            parts.append(f"{self.removed_empty:,} empty")
+        if self.removed_short:
+            parts.append(f"{self.removed_short:,} shorter than {self.min_tokens:,} tokens")
+        if self.removed_long:
+            parts.append(f"{self.removed_long:,} longer than {self.max_tokens:,} tokens")
+        if not parts:
+            return f"All {total} examples are kept. These settings remove nothing."
+        return f"{self.kept_count:,} of {total} examples are kept. Removed: {', '.join(parts)}."
+
+    @rx.var
+    def can_save_copy(self) -> bool:
+        """A copy is worth writing: something is left, and it would differ."""
+        return self.kept_count > 0 and (self.removed_count > 0 or self.apply_curriculum)
+
+    @rx.var
+    def training_file_name(self) -> str:
+        """The file "Use in ..." hands to the training form."""
+        return self.prepared_name or self.uploaded_basename
+
+    @rx.var
+    def training_file_note(self) -> str:
+        if self._prepared_path:
+            return f"The cleaned copy: {_count(self.prepared_count, 'example')}."
+        if not self._uploaded_path:
+            return ""
+        if self.record_count:
+            return f"The file as you uploaded it: {_count(self.record_count, 'example')}."
+        return "The file as you uploaded it."
 
     # Per-session upload cap. Reflex state is per-WebSocket-connection so this
     # is effectively per-tab; an unauthenticated abuser can still open many
@@ -1357,7 +3285,7 @@ class DatasetState(rx.State):
     _MAX_UPLOADS_PER_SESSION: int = 5
 
     @rx.event
-    async def handle_upload(self, files: list) -> None:  # type: ignore[type-arg]
+    async def handle_upload(self, files: list[rx.UploadFile]) -> None:
         """Validate and persist uploaded dataset files (FRONTEND-A-003).
 
         The handler is wired to ``rx.upload``'s ``on_drop``. Each file goes
@@ -1537,112 +3465,206 @@ class DatasetState(rx.State):
                 except OSError:
                     pass
 
-            target = upload_dir / safe_name
-            target.write_bytes(data)
+            target = _store_upload(upload_dir, safe_name, data)
+            if target is None:
+                self.upload_error = (
+                    f"Could not store {filename}: too many files already use that name."
+                )
+                return
             # UI-A-002: store the full path in the backend-only var; the
             # client receives only the basename via ``uploaded_basename``.
             self._uploaded_path = str(target)
             self.upload_count += 1
 
-            # FRONTEND-F-005 (v1.4 Wave 6b features): compute dataset stats
-            # via the canonical backend API + thread them into state so the
-            # Stats grid (record_count / avg_tokens / dedup_hits) and the
-            # Format badge bind to live values rather than hardcoded '—'
-            # placeholders. The computation matches what
-            # `backprop validate-dataset` emits, so UI + CLI stay in
-            # lockstep. Failure here is non-fatal — the file is already
-            # persisted; we just leave the Stats grid empty and surface a
-            # one-line note inside the same upload_error channel.
-            try:
-                import json as _json
-
-                from .datasets import (
-                    DatasetFormat,
-                    _detect_format_from_file,
-                    get_dataset_stats,
-                )
-
-                samples: list[dict | str] = []
-                suffix = target.suffix.lower()
-                if suffix == ".jsonl":
-                    with target.open(encoding="utf-8") as fh:
-                        for line in fh:
-                            line = line.strip()
-                            if line:
-                                try:
-                                    samples.append(_json.loads(line))
-                                except _json.JSONDecodeError:
-                                    # Skip malformed lines in stats —
-                                    # the strict validate-dataset
-                                    # surface catches these.
-                                    continue
-                elif suffix == ".json":
-                    with target.open(encoding="utf-8") as fh:
-                        parsed = _json.load(fh)
-                        if isinstance(parsed, list):
-                            samples = parsed
-                        else:
-                            samples = [parsed]
-                # Other extensions: leave samples empty → stats render 0s.
-
-                detected = _detect_format_from_file(target)
-                stats = get_dataset_stats(samples, format_type=detected)
-                self.record_count = int(stats.total_samples)
-                # avg_tokens_per_sample is float; round to int for the
-                # 4-size big-number cell. Sub-token resolution isn't
-                # operator-useful at this glance-level.
-                self.avg_tokens = int(round(stats.avg_tokens_per_sample))
-                if detected != DatasetFormat.UNKNOWN:
-                    # Map enum to a short human badge — the Format group
-                    # already binds ``detected_format`` and is None-safe.
-                    self.detected_format = str(detected.value).capitalize()
-            except Exception:  # noqa: BLE001  # nosec B110 — stats are advisory, never block upload
-                # Leave the grid empty rather than raising. The upload
-                # itself succeeded; a stats failure shouldn't surface as
-                # an upload error.
-                pass
+            # What the file contains, and what the clean-up settings would do.
+            self._inspect()
 
         self.upload_error = ""
+
+    # ---- what the file contains, and what the settings would do ---------------
+
+    def _settings(self):  # type: ignore[no-untyped-def]
+        from .dataset_prep import PrepSettings
+
+        return PrepSettings(
+            dedup=self.dedup_enabled,
+            drop_empty=self.drop_empty,
+            min_tokens=self.min_tokens,
+            max_tokens=self.max_tokens,
+            curriculum=self.apply_curriculum,
+            format_hint=self.format_hint,
+        )
+
+    def _forget_copy(self) -> None:
+        """A cleaned copy no longer matches: the file or a setting changed.
+        The copy stays on disk; the page just stops offering it."""
+        self._prepared_path = ""
+        self.prepared_count = 0
+        self.prepare_error = ""
+
+    def _inspect(self) -> None:
+        """Read the uploaded file once and fill the page from it.
+
+        Never raises: the upload has already succeeded, so a file this page
+        cannot look inside (a .csv, say) leaves a note, not an error.
+        """
+        from .dataset_prep import DatasetPrepError
+
+        self._forget_copy()
+        self.inspect_note = ""
+        self.detected_format = ""
+        self.preview_records = []
+        self.record_count = self.dedup_hits = self.avg_tokens = 0
+        self.shortest_tokens = self.longest_tokens = self.skipped_lines = 0
+        if not self._uploaded_path:
+            self._recount()
+            return
+        try:
+            summary = _dataset_summary(self._uploaded_path, self.format_hint)
+        except DatasetPrepError as exc:
+            self.inspect_note = (
+                f"{exc} The file is uploaded and can still be used for training."
+            )
+        except Exception:  # noqa: BLE001 - the preview is advisory, never an upload failure
+            self.inspect_note = (
+                "This file could not be read for a preview. "
+                "It is uploaded and can still be used for training."
+            )
+        else:
+            if summary.format != "unknown":
+                self.detected_format = _FORMAT_NAMES.get(
+                    summary.format, summary.format.capitalize()
+                )
+            self.preview_records = summary.preview
+            self.skipped_lines = summary.malformed
+        self._recount()
+
+    def _recount(self) -> None:
+        """What the current settings keep and remove.
+
+        Uses the summary made when the file was uploaded, so it reads no file
+        (unless the server restarted since: then the file is read once more).
+        Never raises into the page.
+        """
+        self.kept_count = 0
+        self.removed_duplicate = self.removed_empty = 0
+        self.removed_short = self.removed_long = 0
+        if not self._uploaded_path or self.inspect_note:
+            return
+        try:
+            report = _dataset_summary(self._uploaded_path, self.format_hint).report(
+                self._settings()
+            )
+        except Exception:  # noqa: BLE001 - the file went away, or limits set out of order by hand
+            return
+        self.record_count = report.total
+        self.dedup_hits = report.duplicates
+        self.avg_tokens = report.avg_tokens
+        self.shortest_tokens = report.shortest_tokens
+        self.longest_tokens = report.longest_tokens
+        self.kept_count = report.kept
+        self.removed_duplicate = report.removed_duplicate
+        self.removed_empty = report.removed_empty
+        self.removed_short = report.removed_short
+        self.removed_long = report.removed_long
+
+    def _settings_changed(self) -> None:
+        self._forget_copy()
+        self._recount()
 
     @rx.event
     def set_format_hint(self, value: str) -> None:
         if value in ("auto", "sharegpt", "alpaca", "openai", "jsonl"):
             self.format_hint = value  # type: ignore[assignment]
+            self._inspect()  # the examples are read differently: read again
 
     @rx.event
     def set_dedup_enabled(self, value: bool) -> None:
         self.dedup_enabled = bool(value)
+        self._settings_changed()
 
     @rx.event
     def set_drop_empty(self, value: bool) -> None:
         self.drop_empty = bool(value)
+        self._settings_changed()
 
     @rx.event
     def set_apply_curriculum(self, value: bool) -> None:
         self.apply_curriculum = bool(value)
+        self._settings_changed()
 
     @rx.event
     def set_min_tokens(self, value: str | int) -> None:
-        n, err = _clamp_int("Min tokens", value, _TOKENS_MIN, _TOKENS_MAX)
+        n, err = _clamp_int("Shortest", value, _TOKENS_MIN, _TOKENS_MAX)
         if n is not None:
             self.min_tokens = n
-            # Re-clamp max if min would exceed it.
-            if self.max_tokens < n:
+            # A longest-length limit below the new minimum would remove
+            # everything: raise it with the minimum. 0 (no limit) stays.
+            if 0 < self.max_tokens < n:
                 self.max_tokens = n
+            self._settings_changed()
         self.min_tokens_error = err
 
     @rx.event
     def set_max_tokens(self, value: str | int) -> None:
-        n, err = _clamp_int("Max tokens", value, _TOKENS_MIN, _TOKENS_MAX)
+        n, err = _clamp_int("Longest", value, _TOKENS_MIN, _TOKENS_MAX)
         if n is not None:
+            if 0 < n < self.min_tokens:
+                n = self.min_tokens
+                err = f"Longest cannot be below Shortest ({self.min_tokens:,}); raised to match."
             self.max_tokens = n
+            self._settings_changed()
         self.max_tokens_error = err
 
+    # ---- the cleaned copy, and handing a file to the training form ---------------
+
     @rx.event
-    def detect_format_stub(self) -> None:
-        """Stub handler — placeholder for the upload->detect flow."""
-        if self._uploaded_path:
-            self.detected_format = "alpaca"
+    def save_cleaned_copy(self) -> None:
+        """Write what the settings keep to ``<UI output dir>/datasets/``.
+
+        The uploaded file is left as it is. Failures land in ``prepare_error``
+        with paths stripped; nothing raises into the page.
+        """
+        from .dataset_prep import DatasetPrepError, prepare_dataset
+        from .ui_security import get_ui_output_dir, sanitize_error_for_user
+
+        self._forget_copy()
+        if not self._uploaded_path:
+            self.prepare_error = "Upload a file first."
+            return
+        try:
+            result = prepare_dataset(
+                self._uploaded_path, get_ui_output_dir() / "datasets", self._settings()
+            )
+        except DatasetPrepError as exc:
+            self.prepare_error = str(exc)
+            return
+        except Exception as exc:  # noqa: BLE001 - shown to the user with paths stripped
+            message, suggestion = sanitize_error_for_user(
+                exc, operation="saving the cleaned copy"
+            )
+            self.prepare_error = message + (f" Try: {suggestion}" if suggestion else "")
+            return
+        self._prepared_path = str(result.path)
+        self.prepared_count = result.report.kept
+
+    async def _hand_over(self, form_state: type[rx.State], route: str):  # type: ignore[no-untyped-def]
+        path = self._prepared_path or self._uploaded_path
+        if not path:
+            return None
+        form = await self.get_state(form_state)
+        form.dataset_path, form.dataset_path_error = _validate_ui_path(path)  # type: ignore[attr-defined]
+        return rx.redirect(route)
+
+    @rx.event
+    async def use_in_single_run(self):  # type: ignore[no-untyped-def]
+        """Put the cleaned copy (or the upload) in the Single run form and go there."""
+        return await self._hand_over(TrainState, "/")
+
+    @rx.event
+    async def use_in_multi_run(self):  # type: ignore[no-untyped-def]
+        """Put the cleaned copy (or the upload) in the Multi-run form and go there."""
+        return await self._hand_over(MultiRunState, "/multi-run")
 
 
 # ---------------------------------------------------------------------------
@@ -1675,6 +3697,18 @@ class RunsState(rx.State):
     status_filter: str = ""  # "" / running / completed / failed
     output_dir_override: str = ""
     last_loaded_at: str = ""
+    last_loaded_label: str = ""
+    # Storage line under the table: what the job folders use, and how much a
+    # clean-up would free. Nothing is removed automatically.
+    storage_label: str = ""
+    storage_removable_label: str = ""
+    storage_removable_count: int = 0
+    storage_result: str = ""
+
+    @rx.var
+    def runs_count_label(self) -> str:
+        """"1 run" / "12 runs" for the line under the table."""
+        return _count(len(self.runs), "run")
 
     # Hard cap on rows rendered at once. The CLI defaults to 50; the table can
     # comfortably render this many without pagination. v1.3 will add a
@@ -1691,7 +3725,7 @@ class RunsState(rx.State):
         ``output_dir_override`` field on this state before calling
         ``load_runs``; the UI's settings surface will wire that in v1.3.
         """
-        from datetime import datetime, timezone
+        from datetime import datetime
         from pathlib import Path as _Path
 
         self.loading = True
@@ -1701,18 +3735,16 @@ class RunsState(rx.State):
             # Resolve the history directory. Use the override if set, otherwise
             # fall back to the UI's own output dir (the default training sink).
             if self.output_dir_override.strip():
-                # UI-A-005 (Wave A2): ``output_dir_override`` is a PUBLIC
-                # (client-serialized) Reflex var. ``set_output_dir_override``
-                # validates via ``_validate_ui_path`` — but a malicious WS
-                # client can write the public var directly, bypassing the
-                # setter. Re-validate the forbidden-base guard HERE, at the
-                # read sink, so a value pointing at a system / credential dir
-                # (``/etc``, ``~/.ssh``, ``C:\\Windows`` …) is refused even if
-                # it never passed through the setter. This mirrors the env-var
-                # guard ``get_ui_output_dir()`` applies to its override.
+                # ``set_output_dir_override`` is a hand-written setter, and
+                # Reflex 0.9 does not let a WebSocket client skip one. The
+                # read still checks: the directory must resolve inside the
+                # UI output folder, and must not be a forbidden base.
                 history_dir = _Path(self.output_dir_override).expanduser()
                 try:
-                    from .ui_security import _is_forbidden_output_base
+                    from .ui_security import (
+                        _is_forbidden_output_base,
+                        get_ui_output_dir,
+                    )
 
                     if _is_forbidden_output_base(history_dir):
                         self.runs = []
@@ -1722,6 +3754,16 @@ class RunsState(rx.State):
                             "Point the override at a non-system directory."
                         )
                         return
+                    sandbox_dir = get_ui_output_dir().resolve()
+                    resolved_history = history_dir.resolve()
+                    if not resolved_history.is_relative_to(sandbox_dir):
+                        self.runs = []
+                        self.error = (
+                            "Refusing to read run history from outside the "
+                            "UI output folder."
+                        )
+                        return
+                    history_dir = resolved_history
                 except Exception:  # noqa: BLE001 — guard import/resolve must
                     # fail closed: if we can't validate, refuse the override
                     # and fall back to the sandbox default rather than reading
@@ -1762,6 +3804,12 @@ class RunsState(rx.State):
             status = self.status_filter.strip() or None
             try:
                 rows = manager.list_runs(status=status, limit=self._DEFAULT_LIMIT)
+                # ui-v2 P1 fix round: UI-spawned runs keep their history in
+                # jobs/<run>/output/run_history.json — merge them in so the
+                # Runs page lists UI-driven training, not just CLI runs.
+                rows = _merge_job_history_rows(
+                    rows, history_dir, status=status, limit=self._DEFAULT_LIMIT
+                )
             except ValueError as exc:
                 # ValueError is operator-actionable (bad filter value); the
                 # exception message itself is shaped for display.
@@ -1797,7 +3845,7 @@ class RunsState(rx.State):
             for raw in rows:
                 run_id = str(raw.get("run_id") or "")
                 short_id = run_id[:8] if run_id else "-"
-                started = str(raw.get("started_at") or "-")
+                started = _fmt_started(raw.get("started_at"))
                 duration = raw.get("duration_seconds")
                 if duration is None:
                     duration_str = "-"
@@ -1824,17 +3872,65 @@ class RunsState(rx.State):
                     # dataset is usually an absolute path, so redact it before it
                     # enters this client-serialized var (as RunDetailState does).
                     "model": str(raw.get("model_name") or raw.get("model") or "-"),
-                    "dataset": _redact_action(
-                        str(raw.get("dataset_info") or raw.get("dataset") or "-")
+                    "dataset": _dataset_label(
+                        raw.get("dataset_info") or raw.get("dataset")
                     ),
                     "status": str(raw.get("status") or "-"),
                     "duration": duration_str,
                     "final_loss": final_loss_str,
                 })
             self.runs = trimmed
-            self.last_loaded_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            self.last_loaded_at = datetime.now(UTC).isoformat(timespec="seconds")
+            self.last_loaded_label = _fmt_local_time()
+            self._load_storage()
         finally:
             self.loading = False
+
+    def _load_storage(self) -> None:
+        """Fill the storage line from the job manager (never raises)."""
+        try:
+            from .ui_jobs import get_job_manager
+
+            summary = get_job_manager().storage_summary()
+        except Exception:  # noqa: BLE001 - the storage line is informational
+            self.storage_label = ""
+            self.storage_removable_label = ""
+            self.storage_removable_count = 0
+            return
+        folders = int(summary.get("folders") or 0)
+        removable = int(summary.get("removable_folders") or 0)
+        plural = "" if folders == 1 else "s"
+        self.storage_label = (
+            f"{folders} job folder{plural} · {_fmt_bytes(summary.get('bytes') or 0)}"
+            if folders
+            else ""
+        )
+        self.storage_removable_count = removable
+        self.storage_removable_label = (
+            f"{removable} without a saved model · "
+            f"{_fmt_bytes(summary.get('removable_bytes') or 0)}"
+            if removable
+            else ""
+        )
+
+    @rx.event
+    def clean_up_storage(self):
+        """Remove job folders that hold no saved model (failed, cancelled and
+        measurement jobs). Runs with a model are deleted from their own page."""
+        from .ui_jobs import get_job_manager
+
+        try:
+            result = get_job_manager().clean_up()
+        except Exception as exc:  # noqa: BLE001 - shown, not raised
+            self.storage_result = _redact_action(f"Clean-up failed: {exc}")
+            return None
+        removed = int(result.get("removed") or 0)
+        plural = "" if removed == 1 else "s"
+        text = f"Removed {removed} folder{plural}, freed {_fmt_bytes(result.get('bytes') or 0)}."
+        if result.get("errors"):
+            text += f" {int(result['errors'])} could not be removed (in use?)."
+        self.storage_result = text
+        return RunsState.load_runs
 
     # Canonical status set. Mirrors the values RunHistoryManager.list_runs
     # accepts (``VALID_STATUSES``: running / completed / failed - it raises
@@ -2045,6 +4141,11 @@ class RunDetailState(rx.State):
     # replaced with ``<redacted-path>`` so the operator still sees the
     # run-relative tail but not their username).
     _checkpoint_path: str = "-"
+    # ui-v2 P2: the folder "Export the model" hands to the Export page — a
+    # UI job's <job>/output (where its adapter is saved), else the recorded
+    # checkpoint path. Backend-only; ``can_export_model`` is the public flag.
+    _export_source: str = ""
+    can_export_model: bool = False
 
     # Hyperparameter table — list of {key, value} dicts so Reflex's foreach
     # can render them as table rows without on-template f-strings.
@@ -2085,7 +4186,9 @@ class RunDetailState(rx.State):
     def checkpoint_path_display(self) -> str:
         if not self._checkpoint_path or self._checkpoint_path == "-":
             return "-"
-        return _redact_action(self._checkpoint_path)
+        # Relative to the UI output folder when it lies inside it (the usual
+        # case for a UI job), otherwise the redacted path.
+        return _display_output_path(self._checkpoint_path)
 
     # Action panel — last action result (for the operator-facing toast).
     # Diff shells out to ``backprop diff-runs``; Replay / Delete / Export run
@@ -2229,23 +4332,28 @@ class RunDetailState(rx.State):
                 self.error = _redact_action(f"checkpoints module unavailable: {exc}")
                 return
 
-            manager = RunHistoryManager(str(history_dir))
+            located_dir, job_dir = _locate_run_history_dir(history_dir, self.current_run_id)
+            manager = RunHistoryManager(str(located_dir))
             entry = manager.get_run(self.current_run_id) if self.current_run_id else None
             if entry is None:
                 self.not_found = True
                 self.error = _redact_action(
-                    f"Run '{self.current_run_id}' not found in {history_dir}."
+                    f"Run '{self.current_run_id}' not found in the run history."
                 )
                 return
 
-            # Populate header fields.
-            self.status = str(entry.get("status") or "-")
+            # Populate header fields. A UI job's own record knows a stop
+            # (history says "completed" when training returned normally).
+            self.status = (
+                (_job_status_override(job_dir) if job_dir is not None else None)
+                or str(entry.get("status") or "-")
+            )
             self.model = str(entry.get("model_name") or "-")
             # Re-audit MEDIUM: dataset_info is often an absolute path (trainer
             # records the raw --data arg); redact home-dir/username before it
             # reaches this public, client-serialized var (sibling of UI-A-002).
-            self.dataset = _redact_action(str(entry.get("dataset_info") or "-"))
-            self.started_at = str(entry.get("started_at") or entry.get("timestamp") or "-")
+            self.dataset = _dataset_label(entry.get("dataset_info"))
+            self.started_at = _fmt_started(entry.get("started_at") or entry.get("timestamp"))
             self.completed_at = str(entry.get("completed_at") or "-")
             duration = entry.get("duration_seconds")
             if duration is None:
@@ -2266,6 +4374,27 @@ class RunDetailState(rx.State):
             # UI-A-002: full path into the backend-only var; the client reads
             # the redacted ``checkpoint_path_display`` computed var.
             self._checkpoint_path = str(entry.get("checkpoint_path") or "-")
+            checkpoint = None
+            if entry.get("checkpoint_path"):
+                checkpoint = _Path(str(entry["checkpoint_path"])).expanduser()
+            # A history row can name a folder outside the sandbox. Do not
+            # list it, read the log beside it, or offer it for export.
+            checkpoint_inside = (
+                checkpoint is not None and _resolves_inside_output(checkpoint)
+            )
+            export_source = ""
+            if job_dir is not None and (_Path(str(job_dir)) / "output").is_dir():
+                job_out = _Path(str(job_dir)) / "output"
+                if _resolves_inside_output(job_out):
+                    export_source = str(job_out)
+            elif (
+                checkpoint_inside
+                and checkpoint is not None
+                and checkpoint.is_dir()
+            ):
+                export_source = str(checkpoint.resolve())
+            self._export_source = export_source
+            self.can_export_model = bool(export_source)
 
             # Hyperparameter table — flatten the entry dict into {key, value}
             # rows, skipping the fields surfaced as headers above so the
@@ -2300,11 +4429,14 @@ class RunDetailState(rx.State):
                     self.loss_history = []
             else:
                 self.loss_history = []
+            # UI job: the progress events hold the loss curve.
+            if not self.loss_history and job_dir is not None:
+                self.loss_history = _job_loss_curve(job_dir)
 
             # Checkpoint list — walk the checkpoint_path directory.
             self.checkpoints = []
-            if entry.get("checkpoint_path"):
-                cp_dir = _Path(str(entry["checkpoint_path"])).expanduser()
+            if checkpoint_inside and checkpoint is not None:
+                cp_dir = checkpoint
                 if cp_dir.exists() and cp_dir.is_dir():
                     try:
                         for child in sorted(cp_dir.iterdir()):
@@ -2316,6 +4448,7 @@ class RunDetailState(rx.State):
                             self.checkpoints.append({
                                 "name": child.name,
                                 "size_mb": f"{size_bytes / (1024**2):.1f}",
+                                "size_label": _fmt_bytes(size_bytes),
                                 "timestamp": str(
                                     __import__("datetime").datetime.fromtimestamp(
                                         child.stat().st_mtime
@@ -2331,8 +4464,15 @@ class RunDetailState(rx.State):
             # alongside the checkpoint. Capped at 200 lines (~16 KB) to
             # keep the WS bundle small.
             self.log_lines = []
-            if entry.get("checkpoint_path"):
-                log_path = _Path(str(entry["checkpoint_path"])).expanduser() / "training.log"
+            # UI job: the child's stdout/stderr is <job>/output.log.
+            log_candidates = []
+            if job_dir is not None:
+                job_log = _Path(str(job_dir)) / "output.log"
+                if _resolves_inside_output(job_log):
+                    log_candidates.append(job_log)
+            if checkpoint_inside and checkpoint is not None:
+                log_candidates.append(checkpoint / "training.log")
+            for log_path in log_candidates:
                 if log_path.exists() and log_path.is_file():
                     try:
                         with open(log_path, encoding="utf-8", errors="replace") as f:
@@ -2341,10 +4481,13 @@ class RunDetailState(rx.State):
                             # paths (checkpoint dir, HF cache, tempdirs) that
                             # carry the operator's home dir + username. Redact
                             # each line before it enters the client-serialized
-                            # ``log_lines`` var.
+                            # ``log_lines`` var. tqdm redraws with \r; keep
+                            # each line's last frame.
                             self.log_lines = [
-                                _redact_action(line.rstrip("\n")) for line in tail
+                                _redact_action(line.rstrip("\n").split("\r")[-1])
+                                for line in tail
                             ]
+                        break
                     except OSError:
                         pass
         finally:
@@ -2404,10 +4547,10 @@ class RunDetailState(rx.State):
                 check=False,
             )
             if result.returncode == 0:
-                self.action_result = result.stdout[:5000]
+                self.action_result = _redact_action(result.stdout[:5000])
                 self.action_error = ""
             else:
-                self.action_error = (result.stderr or result.stdout)[:1000]
+                self.action_error = _redact_action((result.stderr or result.stdout)[:1000])
                 self.action_result = ""
         except (subprocess.TimeoutExpired, OSError) as exc:
             # V2-a (sibling): the OSError / TimeoutExpired repr can embed the
@@ -2462,11 +4605,13 @@ class RunDetailState(rx.State):
                 return
             from .checkpoints import RunHistoryManager
 
-            manager = RunHistoryManager(str(history_dir))
+            manager = RunHistoryManager(
+                str(_locate_run_history_dir(history_dir, self.current_run_id)[0])
+            )
             entry = manager.get_run(self.current_run_id)
             if entry is None:
                 self.action_error = _redact_action(
-                    f"Run '{self.current_run_id}' not found in {history_dir}."
+                    f"Run '{self.current_run_id}' not found in the run history."
                 )
                 self.action_result = ""
                 return
@@ -2485,7 +4630,7 @@ class RunDetailState(rx.State):
                 return
             model = entry.get("model_name") or "(default model)"
             session_kind = entry.get("session_kind") or "single_run"
-            self.action_result = (
+            self.action_result = _redact_action(
                 f"Dry-run OK — run {self.current_run_id} is replayable "
                 f"(session={session_kind}, model={model}, "
                 f"dataset={entry.get('dataset_info')}). To actually replay: "
@@ -2554,7 +4699,9 @@ class RunDetailState(rx.State):
                 return
             from .checkpoints import RunHistoryManager
 
-            manager = RunHistoryManager(str(history_dir))
+            manager = RunHistoryManager(
+                str(_locate_run_history_dir(history_dir, self.current_run_id)[0])
+            )
             deleted = manager.delete_run(self.current_run_id)
             if deleted:
                 self.action_result = f"Run {self.current_run_id} deleted."
@@ -2570,7 +4717,7 @@ class RunDetailState(rx.State):
                 self.was_deleted = True
             else:
                 self.action_error = _redact_action(
-                    f"Run '{self.current_run_id}' not found in {history_dir}."
+                    f"Run '{self.current_run_id}' not found in the run history."
                 )
                 self.action_result = ""
         except Exception as exc:  # noqa: BLE001 — operator-facing string
@@ -2595,7 +4742,7 @@ class RunDetailState(rx.State):
         filesystem-wide write surface.
         """
         import json
-        from datetime import datetime, timezone
+        from datetime import datetime
 
         if not self.current_run_id:
             self.action_error = "No run loaded."
@@ -2615,11 +4762,13 @@ class RunDetailState(rx.State):
                 return
             from .checkpoints import RunHistoryManager
 
-            manager = RunHistoryManager(str(history_dir))
+            manager = RunHistoryManager(
+                str(_locate_run_history_dir(history_dir, self.current_run_id)[0])
+            )
             entry = manager.get_run(self.current_run_id)
             if entry is None:
                 self.action_error = _redact_action(
-                    f"Run '{self.current_run_id}' not found in {history_dir}."
+                    f"Run '{self.current_run_id}' not found in the run history."
                 )
                 self.action_result = ""
                 return
@@ -2631,7 +4780,7 @@ class RunDetailState(rx.State):
             # escapes the sandbox.
             exports_dir = history_dir / "exports"
             exports_dir.mkdir(parents=True, exist_ok=True)
-            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
             out_path = exports_dir / f"run-{self.current_run_id}-{stamp}.jsonl"
             with open(out_path, "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(json.dumps(entry, default=str))
@@ -2652,6 +4801,17 @@ class RunDetailState(rx.State):
             self.action_result = ""
         finally:
             self.action_in_flight = ""
+
+    @rx.event
+    def export_model(self):
+        """Open the Export page with this run's adapter as the source (P2)."""
+        if not self._export_source:
+            self.action_error = "This run has no saved adapter folder to export."
+            return None
+        return [
+            ExportState.set_source_model_path(self._export_source),
+            rx.redirect("/export"),
+        ]
 
     @rx.event
     def clear_action_message(self) -> None:
@@ -2676,11 +4836,50 @@ class RunDetailState(rx.State):
 #   - Delete-model affordance (operator confirms before the rm -rf)
 
 
+def _hf_hub_cache_dir():
+    """The Hugging Face hub cache this machine uses (ui-v2 P2).
+
+    Resolved at call time in ``huggingface_hub``'s own order:
+    ``HF_HUB_CACHE`` (or the older ``HUGGINGFACE_HUB_CACHE``), then
+    ``HF_HOME/hub``, then ``XDG_CACHE_HOME/huggingface/hub``, then
+    ``~/.cache/huggingface/hub``. Hard-coding the last one showed the wrong,
+    often near-empty folder on machines that move the cache to a bigger
+    drive.
+    """
+    import os as _os
+    from pathlib import Path as _Path
+
+    for var in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+        value = _os.environ.get(var, "").strip()
+        if value:
+            return _Path(value).expanduser()
+    hf_home = _os.environ.get("HF_HOME", "").strip()
+    if hf_home:
+        return _Path(hf_home).expanduser() / "hub"
+    xdg = _os.environ.get("XDG_CACHE_HOME", "").strip()
+    if xdg:
+        return _Path(xdg).expanduser() / "huggingface" / "hub"
+    return _Path.home() / ".cache" / "huggingface" / "hub"
+
+
+def _home_relative(path: str) -> str:
+    """``~/...`` for a path under the home directory (hides the username
+    without the literal ``<redacted-path>`` showing up on screen); other
+    paths unchanged."""
+    from pathlib import Path as _Path
+
+    try:
+        rel = _Path(path).resolve().relative_to(_Path.home().resolve())
+    except (OSError, ValueError):
+        return path
+    return "~/" + rel.as_posix() if str(rel) != "." else "~"
+
+
 class ModelsState(rx.State):
     """Models surface state — local HF cache inventory."""
 
     models: list[dict] = []
-    total_size_mb: str = "0"
+    total_size_label: str = ""
     # UI-A-002 (Wave A2): the HF cache dir is ``~/.cache/huggingface/hub`` —
     # it embeds the operator's home dir + username. Held in a backend-only
     # var; the client reads the redacted ``cache_dir_display`` computed var.
@@ -2696,6 +4895,7 @@ class ModelsState(rx.State):
     # as /runs and /run-detail.
     error_suggestion: str = ""
     last_loaded_at: str = ""
+    last_loaded_label: str = ""
     # CLIUI-B-005 (Stage C): per-row in-flight flag for the delete affordance.
     # Holds the ``dir_name`` currently being deleted (empty when idle). Drives
     # the row's ``disabled=`` binding AND gates re-entry inside delete_model so
@@ -2709,11 +4909,13 @@ class ModelsState(rx.State):
         """Client-facing, redacted form of the HF cache directory (UI-A-002)."""
         if not self._cache_dir:
             return ""
-        return _redact_action(self._cache_dir)
+        # UI-A-002: no username in the UI — a home-relative "~/..." rather
+        # than the literal "<redacted-path>" prefix (ui-v2 P2).
+        return _home_relative(self._cache_dir)
 
     @rx.event
     def load_models(self) -> None:
-        """Walk ``~/.cache/huggingface/hub/`` and populate ``self.models``.
+        """Walk the HF hub cache (``_hf_hub_cache_dir``) and fill ``self.models``.
 
         HF cache layout (per huggingface_hub docs):
             <cache>/models--<owner>--<model>/snapshots/<sha>/<files>
@@ -2722,23 +4924,22 @@ class ModelsState(rx.State):
         We surface one entry per ``models--*`` top-level dir; size is the
         recursive sum of all files inside.
         """
-        from datetime import datetime, timezone
-        from pathlib import Path as _Path
+        from datetime import datetime
 
         self.loading = True
         self.error = ""
         try:
-            cache_dir = _Path.home() / ".cache" / "huggingface" / "hub"
+            cache_dir = _hf_hub_cache_dir()
             # UI-A-002: full path into the backend-only var; the client reads
             # the redacted ``cache_dir_display`` computed var.
             self._cache_dir = str(cache_dir)
             if not cache_dir.exists():
                 self.models = []
-                self.total_size_mb = "0"
+                self.total_size_label = ""
                 # UI-A-002: ``error`` is a public var; redact the cache path.
-                self.error = _redact_action(
-                    f"No HF cache at {cache_dir}. Models download on first "
-                    "use via `transformers.AutoModel.from_pretrained(...)`."
+                self.error = (
+                    f"No Hugging Face cache at {_home_relative(str(cache_dir))} yet. "
+                    "Models are downloaded there the first time a run uses them."
                 )
                 return
 
@@ -2770,9 +4971,10 @@ class ModelsState(rx.State):
                         "name": pretty,
                         "dir_name": name,
                         "size_mb": f"{size_bytes / (1024**2):.1f}",
+                        "size_label": _fmt_bytes(size_bytes),
                         "size_bytes": size_bytes,
                         "last_modified": (
-                            datetime.fromtimestamp(mtime).isoformat(timespec="seconds")
+                            datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M")
                             if mtime else "-"
                         ),
                     })
@@ -2780,14 +4982,15 @@ class ModelsState(rx.State):
                 # UI-A-002: the OSError repr embeds the cache path.
                 self.error = _redact_action(f"Cannot walk HF cache: {exc}")
                 self.models = []
-                self.total_size_mb = "0"
+                self.total_size_label = ""
                 return
 
             # Sort by size descending — heaviest cache offenders first.
             model_rows.sort(key=lambda r: r["size_bytes"], reverse=True)
             self.models = model_rows
-            self.total_size_mb = f"{total_bytes / (1024**2):.1f}"
-            self.last_loaded_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            self.total_size_label = _fmt_bytes(total_bytes)
+            self.last_loaded_at = datetime.now(UTC).isoformat(timespec="seconds")
+            self.last_loaded_label = _fmt_local_time()
         finally:
             self.loading = False
 
@@ -2829,9 +5032,10 @@ class ModelsState(rx.State):
             directories.
         """
         import shutil
-        from pathlib import Path as _Path
 
-        cache_dir = _Path.home() / ".cache" / "huggingface" / "hub"
+        from .ui_security import _is_symlink_or_junction
+
+        cache_dir = _hf_hub_cache_dir()
         if not dir_name or not dir_name.startswith("models--") or "/" in dir_name or "\\" in dir_name or ".." in dir_name:
             self.error = f"Invalid model directory name: {dir_name!r}"
             return
@@ -2845,12 +5049,12 @@ class ModelsState(rx.State):
         target = cache_dir / dir_name
         self.deleting_dir = dir_name
         try:
-            # UI-A-006: refuse symlinks BEFORE resolving so a malicious
-            # ``models--*`` symlink can't redirect the rmtree outside the
-            # cache. Check the unresolved path.
-            if target.is_symlink():
+            # Refuse a symlink or a junction BEFORE resolving. A junction is
+            # not a symlink, and resolve follows it. Also refuse the cache
+            # root itself: ``is_relative_to`` is true for a path and itself.
+            if _is_symlink_or_junction(target):
                 self.error = _redact_action(
-                    f"Refusing to delete a symlinked cache entry: {target}"
+                    f"Refusing to delete a symlink or junction: {target}"
                 )
                 return
             target_resolved = target.resolve()
@@ -2858,7 +5062,10 @@ class ModelsState(rx.State):
             # UI-A-006: path-component confinement (is_relative_to), not a
             # string-prefix test. ``is_relative_to`` returns False for a
             # sibling dir that merely shares the prefix string.
-            if not target_resolved.is_relative_to(cache_resolved):
+            if (
+                target_resolved == cache_resolved
+                or not target_resolved.is_relative_to(cache_resolved)
+            ):
                 self.error = _redact_action(
                     f"Refusing to delete outside HF cache: {target_resolved}"
                 )

@@ -16,7 +16,7 @@
 
 ### Default safety posture
 
-- [ ] `[cli|mcp|desktop]` SKIP: no dangerous actions (kill/delete/restart) — trains models and exports files
+- [x] `[cli|mcp|desktop]` Dangerous actions (kill, delete, restart) require explicit `--allow-*` flag (2026-10-03) — code execution in `backprop eval --metric pass_rate` needs `--allow-code-exec`; the web UI's delete-cached-model and Clean up actions ask for confirmation and nothing is deleted automatically
 - [x] `[cli|mcp|desktop]` File operations constrained to known directories (2026-02-27) — safe_path() with traversal protection
 - [ ] `[mcp]` SKIP: not an MCP server
 - [ ] `[mcp]` SKIP: not an MCP server
@@ -28,7 +28,7 @@
 - [x] `[cli]` No raw stack traces without `--debug` (2026-02-27) — only with --verbose
 - [ ] `[mcp]` SKIP: not an MCP server
 - [ ] `[mcp]` SKIP: not an MCP server
-- [ ] `[desktop]` SKIP: not a desktop app
+- [x] `[desktop]` Errors shown as user-friendly messages — no raw exceptions in UI (2026-10-03) — the web UI (pip and Store) shows the error code with a plain-language hint and the last log lines; refusals are redacted and capped; no stack traces
 - [ ] `[vscode]` SKIP: not a VS Code extension
 
 ## C. Operator Docs
@@ -48,10 +48,10 @@
 - [x] `[all]` Dependency scanning runs in CI (ecosystem-appropriate) (2026-02-27) — Bandit, pip-audit, Semgrep, Trivy (built-in secret scanner). TruffleHog removed v1.1.0 — see docs/ci-gates-triage-plan.md.
 - [x] `[all]` Automated dependency update mechanism exists (2026-02-27) — dependabot.yml monthly + groups
 - [x] `[npm]` PASS: @mcptoolshop/backpropagate@1.2.0 published with Sigstore provenance (2026-05-23). v1.3 retires the npm distribution path — the package remains published as a friendly-error shim redirecting operators to pipx / uv tool / pip per `bin/backpropagate.js`.
-- [x] `[pypi]` `python_requires` set (2026-02-27) — >=3.10
+- [x] `[pypi]` `python_requires` set (2026-02-27) — >=3.11 (3.10 dropped in 1.9.0, EOL 2026-10-01)
 - [x] `[pypi]` Clean wheel + sdist build (2026-02-27) — hatchling, twine check in CI
 - [ ] `[vsix]` SKIP: not a VS Code extension
-- [ ] `[desktop]` SKIP: not a desktop app
+- [x] `[desktop]` Installer/package builds and runs on stated platforms (2026-10-03) — the Store MSIX is built by `scripts/build_msix.py` behind gates (CUDA op on the build GPU, llama.cpp manifest, size, MAX_PATH), registered and launched on Windows 11, WACK overall warning with no hard failures (issue #310 lists the optional findings)
 
 ## E. Identity (soft gate — does not block ship)
 

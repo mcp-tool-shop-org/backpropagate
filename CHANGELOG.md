@@ -7,6 +7,555 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-11
+
+### Added
+- **Google Colab Compute Units `T4` `fp16` QLoRA & `2x T4` horizontal sharding (`backpropagate/colab.py`, #358):**
+  - Added `backprop colab plan`, `backprop colab run`, and `backprop colab merge` wired to `colab-runner >= 0.4.0` (`--spec`, `--out-dir`, `shards/shard_XX/collected/`).
+  - Defaults to `T4` (`16 GB`, `fp16` 4-bit QLoRA on `sm_75`, `pool_ceiling = 2`) for horizontal `2x T4` multi-seed QLoRA sweeps, guards Standard-only runtime shapes (`L4` / `G4`), supports `$0.00` `--dry` / `--local-cpu` verification, and documents all subcommands and flags in `site/src/content/docs/handbook/cli-reference.md`.
+
+### Fixed
+- **UI job ID collision hardening (#357):** Widened job ID entropy and added retry on `run_dir` collision.
+
+## [1.9.1] - 2026-12-08
+
+### Security
+
+- **OpenSSF Scorecard & Best Practices hardening:** Added the OpenSSF Best Practices Passing badge (`#17686`), remediated Scorecard findings (`filelock` bumped to `4.3.3` with floor raised to `>=4.3.0`, retired stale `.trivyignore` and resolved `osv-scanner.toml` entries), and updated `@cyclonedx/cyclonedx-npm` (`6.0.1` -> `7.0.0` in `.github/release-tools/`) along with pinned lockfile security updates (`certifi`, `uv`, `setuptools`, `site/package-lock.json`).
+- **Supply-chain & CI/CD hygiene:** Configured Dependabot for security-only updates, removed legacy `CODEOWNERS` to align with solo-maintainer branch protection, and updated `release.yml` + `publish.yml` to stage releases as drafts before sealing so SBOMs, Python distributions, and SLSA provenance attach cleanly under GitHub Immutable Releases.
+
+## [1.9.0] - 2026-11-12
+
+### Changed
+
+- **Breaking: Python 3.10 is no longer supported (end of life 2026-10-01). Minimum is 3.11.** Pillow 13.0.0 (five critical CVEs fixed) and certifi updated. CI test matrix is now 3.11 and 3.13 (3.11 is the floor and the ruff, mypy and Atlas cell; 3.12 runs in `parallel-xdist`); ruff target is py311 and mypy python_version is 3.11.
+
+## [1.8.5] - 2026-10-14
+
+### Security
+
+- **Release workflows no longer interpolate the triggering ref into shell.**
+  `publish.yml` (Resolve release version) and `post-publish-smoke.yml`
+  (Resolve tag to smoke) put `github.event.workflow_run.head_branch`,
+  the release tag and the dispatch `tag` input straight into a `run:`
+  script, where a ref name carrying shell syntax would have run as code.
+  They now arrive through `env:` and are read as shell variables, the way
+  the Resolve release tag step already did. Closes the two critical
+  `actions/code-injection/critical` code-scanning alerts.
+
+## [1.8.4] - 2026-10-14
+
+### Fixed
+
+- **Training works on a CPU-only machine again with a fresh install.**
+  trl 1.15.0 (2026-10-08) runs every SFT loss through a Triton-only
+  kernel, so `pip install backpropagate` on a machine without a GPU
+  resolved to it and training stopped with
+  `TrainingError: Training failed: 0 active drivers`. trl 1.15.0 is now
+  excluded; 1.14.x and the release carrying the upstream fix
+  (huggingface/trl#7669) still resolve. Locked installs were never
+  affected: `uv.lock` holds trl 0.24.0.
+
+### Changed
+
+- Build fake credentials at runtime in CLI and logging tests so secret scanners do not flag test fixtures.
+
+## [1.8.3] - 2026-10-04
+
+### Fixed
+
+- **GGUF export works without Unsloth.** llama.cpp's converter imports
+  `sentencepiece` for every model family (Llama, Qwen, Mistral, SmolLM), and
+  only Unsloth brought it in. A plain `pip install backpropagate`, the
+  `[ui]` extra and the 1.8.2 Store build stopped with
+  `RUNTIME_GGUF_EXPORT_FAILED: No module named 'sentencepiece'`.
+  `sentencepiece` is now a dependency.
+- **The default `q4_k_m` export to Ollama works on Ollama 0.35.** Ollama
+  0.35 no longer quantizes GGUF files, so without a compiled
+  `llama-quantize` the registration failed. It now registers the f16 model,
+  says why, and names the fix (put `llama-quantize` next to the converter
+  or on PATH). Ollama 0.34 and older still quantize it.
+- **Store build: GGUF export.** The package copied llama.cpp's
+  `convert_hf_to_gguf.py` without the `conversion/` package it imports, so
+  the converter could not start. The package now carries `conversion/` and
+  `llama-quantize` from the same llama.cpp tag (b11323, every file pinned by
+  SHA-256), and the build refuses to pack unless the staged Python exports a
+  small Llama model to a real q4_k_m GGUF through backpropagate's own export
+  path.
+- **The converter runs under an isolated Python.** The Store's embedded
+  CPython (and `python -I` / `-P`) leaves a script's own folder off
+  `sys.path`, so the converter could not import `conversion/` even when it
+  was there. Export now adds that folder when the interpreter is isolated;
+  other installs run the converter exactly as before. The new build gate
+  found this on its first run.
+
+Found by running 1.8.2 on a rented RTX 5090 with the Store build's exact
+Python stack (torch 2.12.1+cu130). Training, ORPO, KTO, SimPO, FSDP2
+full fine-tuning with offload and FP8 all passed there; with these fixes the
+golden-path smoke (train, export, GGUF, Ollama) passed too.
+
+## [1.8.2] - 2026-10-03
+
+### Added
+
+- **Microsoft Store packaging** (`scripts/build_msix.py`, #273). Builds a
+  self-contained MSIX: embedded CPython 3.12, PyTorch 2.12.1 with CUDA 13
+  (needs an NVIDIA driver 580 or newer; older drivers train on the CPU), the
+  web UI with its frontend prebuilt, a pinned bun, and llama.cpp's GGUF
+  converter (tag b11323). Every download is pinned by SHA-256. The build
+  refuses to pack unless torch runs a CUDA operation, the version maps to
+  `X.Y.Z.0`, the package stays under 20 GiB, and no path exceeds Windows'
+  260-character limit under the install folder. The Start-menu tile opens
+  the UI; `backprop` and `backpropagate` work in any terminal.
+- **`backprop ui --open-browser`** (#272): opens your browser at the startup
+  URL, token included, once the UI is ready.
+- **The UI can start with no network** when a prebuilt frontend ships with
+  it (the Store package, #272). Its archive and bun are checked by SHA-256
+  before use. Pip installs are unchanged.
+- **Handbook privacy page**: what the app stores, what it sends and when,
+  and how to remove it all.
+- **Train, multi-run and export from the web UI** (ui-v2, #281 and the P2
+  PR). Each job runs as its own process (`backprop train` / `multi-run` /
+  `export`), one at a time, with live steps, raw and smoothed loss, time
+  left, a stall warning and device-wide GPU memory and temperature. **Stop
+  and save checkpoint** stops at the next step and saves; a multi-run stops
+  after the current run and keeps what was merged; an export can be
+  cancelled. A page reload or a new tab reattaches to a running job, and a
+  failure shows its error code with the last lines of the log. Run pages
+  gain **Export the model**. The UI was restyled (rounded cards, one spacing
+  scale, two columns on wide screens) and opens in dark mode.
+- **Every training setting in the web UI** (ui-v2 P3). Single run gains a
+  model preset (fills the model and its recommended LoRA rank), the method
+  (SFT, ORPO, SimPO, KTO, each with its own settings), the mode (QLoRA,
+  LoRA on a 16-bit base, or full fine-tuning), LoRA shape quick picks
+  (Quality, Fast) and an Advanced section. Multi-run gets the same settings
+  plus learning rate, batch size and LoRA shape. Every field becomes a real
+  CLI flag on the job it starts, and the forms open on the CLI's defaults.
+- **Measure VRAM on your own GPU**: `backprop estimate-vram <model>
+  --calibrate`, or **Measure on this GPU** next to the estimate in the web
+  UI. It runs a few very short real training probes of that model (a minute
+  or two) and stores what they cost on this card, driver and library stack.
+  Estimates for that model then come from the measurement and say so
+  ("measured on this GPU"; `source: measured` in `--json`). On an RTX 5090,
+  after calibrating Llama 3.2 1B and Qwen2.5 7B, the measured cost predicted
+  eleven real runs the probes never ran (batch 1 to 8, up to 4,096-token
+  rows, rank 256): ten within 0.6% of the real peak and one 3% under it,
+  before the 6% margin a measured estimate adds. The cost kept is the
+  highest any probe showed, which is what a fresh run peaks like. It is
+  built not to hurt the machine: the process caps its own
+  GPU memory below what is free (less 1.5 GiB or 8% of the card), so an
+  overrun fails cleanly instead of spilling into system RAM; each probe
+  runs only if it is predicted to fit; the probes never use a paged
+  optimizer, whose memory the cap does not cover; and the probe process
+  ends with the command that started it. When no informative probe fits (a
+  big model on a small card), the load size is still measured. A
+  measurement is used for SFT and for rows up to twice the length it
+  probed; otherwise the estimate says it is the formula's. Stored in `~/.backpropagate/vram-calibration.json`
+  (`BACKPROPAGATE_VRAM_CALIBRATION`); `--no-calibration` ignores it. New
+  error code `RUNTIME_VRAM_CALIBRATION_FAILED`.
+- **Storage on the Runs page**: how much disk the UI's job folders use,
+  and a **Clean up** button that removes the folders of failed, cancelled
+  and measurement jobs (logs and progress files) after a confirmation. A
+  folder that holds a saved model, adapter, checkpoint or GGUF is never
+  removed there, nor is a running job. Nothing is deleted automatically.
+- **The web UI explains itself.** Every section and field on every page
+  (Single run, Multi-run, Export, Dataset, Runs, Models), and each block of
+  the side panel, has an "i".
+  Hover it, or reach it with the keyboard, and a card says what the thing
+  is, what changing it does and where to start, with a link to the
+  handbook. The same words are in the page for screen readers. The page
+  text and the choice cards are rewritten in plain words; no control was
+  removed.
+- **The Dataset page cleans a dataset and hands it to training.** Upload
+  a `.jsonl` or `.json` file and the page shows its layout, the first five
+  examples laid out as a conversation, how many examples there are, how
+  many repeat, and how long they are. The **Clean up** settings (remove
+  repeats, remove empty examples, shortest and longest length, order from
+  short to long) say what they would keep as you change them, and **Save a
+  cleaned copy** writes exactly that to a new file; the upload is never
+  changed. **Use in Single run** and **Use in Multi-run** put the file in
+  the training form and take you there. The same checks are available from
+  Python as `backpropagate.dataset_prep` (`inspect_dataset`,
+  `prepare_dataset`).
+- **A tour of the web UI in the handbook**, with screenshots of each page,
+  linked from the landing page's new "Or use it in your browser" section.
+- **The LoRA shape in the web UI follows your GPU.** Three cards (Quality,
+  Balanced, Fast) show what each shape needs for the chosen model. The form
+  opens on the largest one that fits the memory that is free, marks it
+  "Recommended" and says why. A shape you pick, or numbers you type, stay
+  as they are, with one click back to the recommended shape. Picking a
+  model preset no longer changes the rank.
+- **The estimate next to Start is compared with the memory that is free**,
+  not with the whole card, so another program using the GPU can no longer
+  turn "Fits" into a refused run. The batch it shows for "auto" is the
+  batch the trainer will pick. When a setup is Tight or Won't fit, a button
+  next to the verdict applies the fix (the recommended shape, or the
+  automatic batch).
+- **The default LoRA shape follows the GPU, and a `balanced` preset**
+  (rank 64, alpha 128, every linear layer). With no rank, alpha or target
+  modules set, the trainer uses the largest of `quality` (rank 256),
+  `balanced` and `fast` (rank 16, q and v) whose estimate at batch 1 fits
+  within 85% of the GPU memory that is free, and logs the choice when it
+  is not `quality`. Rank 256 on a 7B model needs about 17 GB even at batch
+  1, so a 16 GB card could not run the old default; it now gets rank 64
+  (about 11 GB). A 3B model still gets rank 256 there. `--lora-preset`
+  accepts `auto` (the new default), `quality`, `balanced` and `fast`;
+  `--lora-r` no longer has a default of its own. An explicit preset, rank,
+  alpha or target-module list is always used as given, and with no CUDA
+  device the default is rank 256 as before.
+- **Estimated VRAM next to Start training**: "Fits", "Tight" or "Won't fit"
+  for the chosen model, mode, LoRA rank and batch, against your card. The
+  number is exactly `backprop estimate-vram`'s.
+- **New `backprop train` and `backprop multi-run` flags**: `--lora-alpha`,
+  `--lora-dropout`, `--target-modules`, `--no-4bit` (LoRA on a 16-bit base),
+  `--run-name`, `--no-gradient-checkpointing`, and `--gpu-max-temp C`, which
+  saves a checkpoint and stops the run (a whole multi-run, too) when the GPU
+  stays at or above C °C. `backprop multi-run` also gains `--lr`,
+  `--batch-size` and `--lora-r`. `backprop estimate-vram` gains `--no-4bit`
+  and `--no-gradient-checkpointing`.
+- **`--report-to {auto,none,wandb,tensorboard,mlflow}`** on `backprop train`
+  and `backprop multi-run` (#276), default `auto`. Until now the CLI had no
+  way to turn experiment tracking off.
+
+### Changed
+
+- **Docs match the code.** The README's Web UI section (it still said runs
+  are launched from the CLI), the model tables (memory by adapter size, not
+  one figure per model), the automatic batch size, the `--lora-preset`
+  default, and several landing-page claims are corrected. The privacy page
+  now says that a cached model still asks the Hub whether its files
+  changed, and that `OLLAMA_HOST` is followed; the security page gives the
+  right exit code for a refused `--share` and says what `--host 0.0.0.0`
+  does to the Host allowlist.
+- **`backprop estimate-vram` (and the UI's estimate) now track measured
+  memory.** The old formula was 3 to 10 times low: it estimated 2.5 GB for a
+  run that peaked at 6.5 GiB. The new one is fitted to 24 real QLoRA and
+  LoRA runs on an RTX 5090 (six models from 135M to 7B, batch 1 to 8, 1,024
+  to 4,096-token rows, rank 16 and 256, with and without gradient
+  checkpointing). It never read below a measured peak on them: 3 to 19%
+  above on Llama 3.2 1B and 3B and Qwen2.5 7B, and 50 to 76% above on
+  Qwen2.5 3B, SmolLM3 3B and SmolLM2 135M, where Unsloth's compiled loss
+  needs about half the logits memory (`--calibrate` measures the model in
+  hand). Memory is priced per token in the batch (the loss's full-precision
+  logits plus activations), so it grows in a straight line with batch size
+  and row length. It also counts the 16-bit embeddings of a 4-bit base, the
+  adapter's size for the chosen target modules (about 8.4 bytes per
+  trainable parameter while training), every layer's activations when
+  gradient checkpointing is off, and a floor every run pays: a temporary
+  full-precision copy of the embedding table (0.98 GiB on Llama 3.2 1B,
+  2.03 GiB on Qwen2.5 7B). Full fine-tuning is priced system-wide on a
+  16-bit base, about 5.3 bytes per parameter on top of the weights:
+  PyTorch's own counters miss the paged 8-bit optimizer's memory and read
+  about 40% lower (SmolLM3 3B, batch 4 x 512: 22.0 GiB on the device, 12.6
+  GiB reported). The model's own shape comes from its `config.json` when it
+  is in the Hugging Face cache or a local folder (never downloaded), and ids
+  that name their size in millions (`SmolLM2-135M`) are no longer priced as
+  7B. It is still an estimate: another GPU, driver or attention backend
+  shifts it. `estimate-vram` gains `--target-modules`.
+- **The web UI's training forms open on the CLI's defaults** (the Quality
+  LoRA shape: rank 256, alpha 512, every linear layer; 4-bit base; SFT). They
+  used to show rank 16 on four attention layers, which the job never used.
+- **Removed two UI controls that did nothing**: the 8-bit quantization option
+  and the flash-attention checkbox (training has neither setting).
+- **Web UI accessibility**: text meets WCAG AA contrast in dark and light
+  mode, including primary buttons and muted captions, and every control
+  shows a focus ring.
+
+### Fixed
+
+- **Small things in the web UI.** The Events panel shows local time (it
+  showed UTC, hours away from the Runs page next to it). The Runs page says
+  "1 run", not "1 runs". The training forms name the selected dataset file
+  under the path field, which is too narrow to show the end of a long path.
+  The note under each model preset says what the model is good for in
+  plain words.
+- **Uploading a dataset in the web UI works.** Every upload on the Dataset
+  page failed with a server error, in 1.8.1 and earlier: the upload handler
+  was declared in a way the UI framework refuses, so the file never
+  arrived. The page's preview and its duplicate count were never filled
+  either, and its filter settings (dedup, drop empty, curriculum, token
+  limits) were stored and applied to nothing. All of it now does what it
+  shows (see Added). The longest-length limit starts at "no limit" rather
+  than 2,048, so nothing is removed for length unless you ask.
+- **Training without flash-attention or xFormers uses far less memory.**
+  That is every Windows install (flash-attn has no Windows build, and
+  xFormers is disabled on RTX 40/50 cards). Attention there runs through
+  PyTorch's built-in kernel, and for grouped-query models (Llama, Qwen and
+  most others) Unsloth asked that kernel to handle the grouping itself.
+  PyTorch's Windows builds can only do that by building the full
+  `heads x tokens x tokens` score matrix in full precision: 2 GiB for one
+  2,048-token row at 32 heads, and with packed batches it grew with the
+  square of the batch size. A 1B QLoRA at batch 4 with 2,048-token rows
+  tried to allocate past 25.7 GiB on a 32 GB card, ran out of memory and
+  fell back to batch 2. The trainer now has Unsloth expand the key and
+  value heads first, so PyTorch's memory-efficient kernel runs: the same
+  run peaks at 5.35 GiB at batch 4 and 9.86 GiB at batch 8, with the same
+  loss. Memory grows in a straight line with batch size and row length.
+  Packing is unchanged: samples stay whole and cannot see each other.
+  Setups with flash-attention or xFormers are unchanged.
+- **Full fine-tuning on Windows no longer freezes the desktop when the
+  model fits.** `mode="full"` forced the paged 8-bit optimizer, whose state
+  lives in memory the Windows display driver pages. A Llama 3.2 1B full
+  fine-tune froze the screen on an RTX 5090 at 12.7 GB of 32 GB in use, and
+  `nvidia-smi` stopped answering. On Windows the trainer now uses the
+  non-paged `adamw_8bit` whenever the gradients and optimizer state fit in
+  free GPU memory (the same run: 10.1 GiB, smooth). When they do not fit it
+  keeps the paged optimizer and warns that the desktop may stop responding.
+  An optimizer set with `--optim` is never changed; Linux and macOS are
+  unchanged.
+- **`--lora-preset fast` (and `Trainer(lora_preset="fast")`) now does what
+  it says.** The preset name was stored and never applied: the run still
+  trained rank 256 on every linear layer. It now sets rank 16, alpha 32 and
+  the q and v projections. The presets do not change the learning rate
+  (the documentation said `quality` used 10x; it never did).
+- **The automatic batch size is checked against the model.** It came from
+  a table by card size alone, so it was too high for a large model or a
+  large adapter (batch 2 on a 16 GB card for a 7B model at rank 256, which
+  needs 17.8 GB). It is now lowered to the largest batch whose estimate
+  fits within 90% of the GPU memory that is free, and never raised above
+  the table's value.
+- **Training no longer deletes its own output folder** (#278, data loss).
+  `backprop train --output X` saves the model into X, and the save replaced
+  the whole folder, so every run deleted X's `run_history.json` (the Runs
+  page and `backprop runs` were always empty), its intermediate
+  `checkpoint-N/` folders and any other files kept there. `export_lora` and
+  `SLAOMerger.save` did the same. A save now moves in only the files it
+  wrote, each prior one set aside under `<path>.backup/` with a journal
+  (`<path>.backup.json`), so an interrupted save is rolled back by the next
+  one. Model and tokenizer files that an earlier save left and this one did
+  not rewrite are removed, because transformers would load them instead of
+  the new weights. A `.backup` that appears while a save is running now
+  fails that save instead of being deleted.
+- **Training no longer crashes at step 1 when wandb is installed but not
+  logged in** (#276). The default `report_to="auto"` adds W&B only when it
+  has credentials (`WANDB_API_KEY`, `WANDB_IDENTITY_TOKEN_FILE`, a
+  `wandb login` netrc entry, or `WANDB_MODE` offline / disabled) and
+  otherwise logs one line saying it skipped it. Naming W&B explicitly
+  without credentials raises `CONFIG_INVALID_SETTING` before the model
+  loads.
+- **The UI's images and icons load again** (#279). The rate limiter counted
+  every request, so after a few page reloads the logo and icons got 429s
+  and showed as broken images; it now counts only rejected auth attempts
+  (HTTP 401 / 403 / 421, WebSocket 4401 / 4403 / 4404), and brute-force
+  attempts are still refused from the 101st per minute at the default cap. The per-user UI
+  folder (#271) also lacked the `assets/` folder, so it is now copied in.
+- **Web UI pages show real values.** The status rail reads the card's
+  actual VRAM and temperature (it showed a fixed "0.0 / 16.0 GB" and 0 °C).
+  Runs lists runs started from the UI, shows a stopped run as stopped, and
+  shows readable start times and the dataset's file name. The Models page
+  lists the Hugging Face cache the machine uses (`HF_HUB_CACHE` / `HF_HOME`;
+  it only read `~/.cache/huggingface/hub`). Export offers exactly the CLI's
+  GGUF levels (it offered `q3_K_M` and `q6_K`, which the CLI rejects) and
+  multi-run the CLI's merge modes. Literal `[KEY]` and `<redacted-path>`
+  text is gone.
+- **`backprop info` shows the CUDA version.** It printed "CUDA: not available"
+  on every machine, GPU or not, because nothing filled the field; it now
+  reports the CUDA version torch runs on when a device is usable.
+- **The Store build downloads torch again.** `download.pytorch.org` refuses
+  urllib's default User-Agent (HTTP 403); `scripts/build_msix.py` now sends
+  its own on every fetch.
+- **Setting `BACKPROPAGATE_UI__OUTPUT_DIR` no longer crashes every
+  command** (#277): the UI settings had no `output_dir` field, so loading
+  the settings failed validation (`Extra inputs are not permitted`).
+- **The Store build's sideload signing destroys its throwaway key on every
+  exit path** (#274), including a failed signing, a missing Windows SDK and
+  an unreadable certificate thumbprint.
+
+### Changed
+
+- **The 32 GB-envelope QLoRA rows are re-measured** on an RTX 5090 with the
+  current stack (torch 2.8.0+cu128, transformers 5.18, trl 1.14, peft 0.21.2,
+  bitsandbytes 0.50.2), 2026-10-03: Qwen2.5-14B 18.7 GiB peak at 4096 context
+  (was 25.0), Mistral-Small-24B 22.8 GiB at 4096 (was 26.5), Qwen2.5-32B 26.0 GiB
+  at 2048 (was 28.8, "just fits"; now about 4 GiB to spare). The drop follows
+  the memory-efficient attention path (#292). The README, the preset texts and
+  the VRAM handbook page carry the new numbers; receipts in
+  `docs/receipts/2026-10-03-presets/`.
+- **`backprop ui` runs from a per-user folder** (#271):
+  `%LOCALAPPDATA%\backpropagate\ui\<version>-<hash>` on Windows,
+  `~/.cache/backpropagate/ui/<version>-<hash>` elsewhere, instead of the
+  installed package, so read-only and root-owned installs work. Set
+  `BACKPROPAGATE_UI_WORKDIR` to choose the folder.
+
+### Security
+
+- **The Microsoft Store edition never runs code that ships inside a model
+  repository.** A marker inside the package keeps `trust_remote_code` off
+  whatever the environment, a `.env` file or a later assignment says; a
+  model that needs such code fails with `CONFIG_TRUST_REMOTE_CODE_REQUIRED`
+  and a hint that names the pip install. The pip install keeps the opt-in.
+- **Every byte the Store build takes from llama.cpp is pinned** (a SHA-256
+  per copied file, checked on every build, cached archive included), and so
+  is each fetched licence text. `scripts/build_msix.py
+  --print-llamacpp-manifest` prints the manifest for the next pin bump.
+- **The UI no longer falls back to the installed package folder** when its
+  per-user working folder cannot be created and the package is read-only
+  (the Store layout): it stops with `RUNTIME_UI_WORKDIR_UNAVAILABLE` naming
+  the folder and `BACKPROPAGATE_UI_WORKDIR`.
+- **Web UI origin, Host and launch-token handling tightened.** The Origin
+  check compares scheme, host and port (cookies are not scoped to a port, so
+  a page on another loopback port could open the UI's WebSocket), and a
+  state-changing request with no Origin is refused. `/healthz`, `/ping`,
+  `/_next/` and the favicon now go through the Host allowlist; `/healthz`
+  returns only `{"status": "ok"}`; with a share host the frontend's assets
+  need the session cookie. A visit with `?token=` in the address is
+  redirected to a clean URL even when the session cookie is already set,
+  and the server's access log records the path without the query. The CSP's
+  `img-src` drops `https:` and `connect-src` names the UI's own origin; the
+  token redirect, 429 and `/healthz` responses carry the hardening headers.
+  Upload posts get their own per-minute cap
+  (`BACKPROPAGATE_UI_RATE_LIMIT_UPLOAD_PER_MIN`, default 30).
+- **Web UI sandbox and uploads hardened.** The UI output folder is refused
+  when a symlink or a Windows junction stands in for it or for any folder
+  below the home folder, checked before the path is resolved and before
+  anything is created. A second upload with the same file name is stored as
+  `name-2.ext` instead of overwriting the first, and uploads are
+  content-sniffed by default (`BACKPROPAGATE_SECURITY__VALIDATE_FILE_MAGIC=false`
+  turns that off). A run's checkpoint folder and log are read only when
+  they lie inside the UI output folder, and so is a Runs-page folder
+  override. Deleting a cached model refuses a junction and the cache root
+  itself. A Hub token-file path given to the Export page must be an
+  existing file inside `~/.backpropagate/`, is re-checked when the push
+  starts, and only its file name reaches the browser; the push also
+  re-checks that the source folder is still inside the UI output folder.
+  Output folders, log tails, checkpoint paths and refusals shown in the
+  browser no longer carry the home folder (a job's output is shown
+  relative to the UI output folder), and refusals are capped at 400
+  characters.
+- **A HuggingFace token typed into the Export page is no longer written to
+  disk.** The web UI's framework saves each browser session's state to
+  `.states/` in the UI working directory, and that included the token field
+  (1.4 through 1.8.1). The token sat in that file, readable by your own user
+  account, until a successful push or the next `backprop ui` launch. It is
+  now kept in process memory only, and every launch removes saved session
+  state from an earlier run. After a UI restart the page asks for the token
+  again. The token-file option was not affected. If you typed a token into
+  an older version and did not push, start the UI once after upgrading, or
+  delete the `.states` folder, or rotate the token.
+- **Web UI job runner hardened** after an external review (all in unreleased
+  code). A signed-in remote client (`--share` / `--auth`) could previously:
+  point a training or calibration job at any folder the server can read as
+  its "model"; and send values of the wrong type or starting with `-`. Now a
+  local model must be inside the UI output folder or the Hugging Face cache,
+  model ids must look like `org/name`, every job field is type-checked with
+  a short error, no text field may start with `-`, and the export and
+  calibration commands put their path after `--` so it can never be read as
+  a flag. `trust_remote_code` is refused for every job kind, including
+  export.
+- **A link cannot redirect a job's files.** The jobs folder is resolved
+  right before each job folder is created and must stay inside the UI
+  output folder, so a symlink or Windows junction planted at
+  `<output>/jobs` is refused. Dataset and adapter paths reach the job
+  already resolved.
+- **Job processes no longer inherit the UI's sign-in secrets** (the launch
+  token and the password verifier).
+- **One job at a time now holds until the previous process has exited**, not
+  only until it reported "done" (it can still be holding the GPU). On Linux
+  and macOS, a job left running by a crashed UI is detected and a second
+  job is refused. Starting a job no longer runs the VRAM check inside the
+  lock that Stop needs.
+- **Job event files are read in bounded slices**, and rows that are not
+  objects are ignored, so a huge or malformed file cannot exhaust memory or
+  crash the status panel.
+- A finished measurement no longer reports its store file, which lives
+  outside the UI output folder, as the job's output.
+- **A web UI client can no longer choose where a job writes.** The handler
+  that starts multi-run and export jobs copied every job field from the
+  browser's request, including the output folder and the job folder, so an
+  authenticated client (`--share` / `--auth`) could make a training or
+  export job write outside the UI output folder. The handler now drops
+  those fields (and `trust_remote_code`), and the job manager refuses any
+  job whose write locations leave the sandbox. Introduced in the unreleased
+  UI job work (#282); never shipped in a release.
+- **Docs-site dependency `devalue` 5.9.2 -> 5.9.4** (`site/package-lock.json`,
+  transitive via Astro). Closes GHSA-j22f-vq7h-c4qm, GHSA-hx4r-w6wj-j8fg,
+  GHSA-mcm9-63f2-9j32, GHSA-wf3x-273g-mvxv, GHSA-x5rw-q4pp-hg5g and
+  GHSA-4q55-j62x-fr9h (patched in 5.9.3). The docs site only; the Python
+  package does not ship it.
+- **`release.yml` runs with read-only token permissions by default.** The
+  workflow-level grant was `contents: write` + `id-token: write`; it is now
+  `contents: read`, and the single release job asks for the two write scopes
+  it needs (GitHub Release creation, npm provenance). Same permissions at run
+  time; closes the OpenSSF Scorecard Token-Permissions finding.
+- **Still open, by design:** transformers GHSA-xrqw-3rrv-vx5w and
+  GHSA-x9r9-c232-4q39, setuptools GHSA-h35f-9h28-mq5c and torch
+  GHSA-rrmf-rvhw-rf47 stay in `uv.lock` because every current unsloth caps
+  `transformers<=5.5.0` and `torch<2.13`, and torch 2.12 caps
+  `setuptools<82`. Each has its reason in `osv-scanner.toml`; the transformers
+  path-traversal one is refused in code by `check_chat_template_names`.
+
+## [1.8.1] - 2026-10-01
+
+### Fixed
+
+- **`backprop ui` starts again.** On Reflex 0.9.x (0.9.3, 0.9.5 and 0.9.12
+  checked), `reflex run` in development mode raised `RuntimeError: There
+  should not be an __init__.py file in your app root directory`, because the
+  app root is the `backpropagate/` package itself, so the UI never came up.
+  `backprop ui` now runs `reflex run --env prod` on one port: the backend
+  serves the compiled frontend, its assets and the WebSocket, and the auth
+  middleware fronts all of it. `port + 1` is no longer used. The first start
+  builds the frontend (a minute or two); later starts take about 20 s. A
+  second bug was hiding behind the first: the theme's
+  `appearance=rx.color_mode` compiled to an undefined `rawColorMode` on Reflex
+  0.9.3/0.9.5, which blanked the page in dev mode and failed the production
+  build; it is now `appearance="inherit"`.
+  A new integration test (`tests/test_ui_e2e_real_reflex.py`) starts the real
+  UI and checks the auth contract end to end; the first run is recorded in
+  `docs/ui-e2e-check-2026-10-01.md`.
+- The SSH port-forwarding examples in the README and handbook forwarded port
+  7860 while `backprop ui` listens on 7862; they now use 7862 and the banner
+  URL.
+- **Ctrl+C reliably stops `backprop ui` on Windows.** About 1 launch in 5 to
+  10, Reflex's own shutdown hung, and the CLI sat in an uninterruptible wait
+  on it, so Ctrl+C did nothing. The CLI now polls the Reflex process; after
+  Ctrl+C it waits up to 10 s for a clean exit, then kills the whole process
+  tree (`taskkill /F /T` on Windows). A second Ctrl+C skips the wait.
+- **`docker compose up` starts the web UI.** It never could: `compose.yaml`
+  ran `ui --host 0.0.0.0` without `--auth`, which `backprop ui` refuses, and
+  the image had no Reflex in it. The image now carries the `[ui]` extra and a
+  pinned, checksum-verified bun (the JavaScript runtime Reflex builds the
+  frontend with; Reflex would otherwise fetch it at start-up through
+  `curl | bash`), plus writable build directories for the non-root user.
+  `compose.yaml` passes `--auth-file` from a Compose secret, `ui-auth.txt`,
+  and keeps the port loopback-only. Its old advice to set
+  `BACKPROPAGATE_UI_AUTH` did nothing, since `backprop ui` ignores ambient
+  credentials.
+
+### Security
+
+- **The `pass_rate` eval metric no longer runs model output inside your
+  process, and needs an explicit opt-in.** It used `exec` on the generated
+  code in the eval process, behind a "restricted builtins" list that is easy to
+  escape, with no timeout (a generated infinite loop hung the eval). It now
+  refuses to run without `--allow-code-exec` (or
+  `BACKPROPAGATE_ALLOW_CODE_EVAL=1`), and each sample runs in a separate
+  `python -I` process with a timeout (`--code-exec-timeout`, default 10 s), a
+  stripped environment, a temporary working directory and, on Linux/macOS,
+  CPU / memory / file-size limits. Still not a sandbox: see the handbook's
+  security page.
+- **A default `backprop ui` launch is authenticated.** Without `--auth`, the
+  CLI now generates a random token per launch, prints it in the banner URL and
+  writes it to a `0600` lock file deleted on exit; the first request trades it
+  for a signed HttpOnly cookie. Before, no token was generated and a default
+  launch ran with no authentication (loopback only).
+- **`--auth` passwords no longer leave the CLI process.** The Reflex
+  subprocess gets the username and a salted scrypt verifier
+  (`BACKPROPAGATE_UI_AUTH_USER`, `BACKPROPAGATE_UI_AUTH_VERIFIER`), checked in
+  constant time. Before, the plaintext `user:pass` was put in the child's
+  environment and written to the session lock file, and the cookie-signing key
+  was the SHA-256 of `user:pass`, so a captured cookie could be brute-forced
+  offline for the password. The key is now random per process; sessions end
+  when the UI restarts.
+- **The web UI no longer sends usage telemetry.** Reflex reports to PostHog
+  by default, and `backprop ui` left that on: every launch sent a `run-prod`
+  event with an installation id, OS and CPU details and version numbers.
+  `rxconfig.py` now sets `telemetry_enabled=False`.
+- The `--auth` error hints suggested `BACKPROPAGATE_UI_AUTH=user:pass` to keep
+  a password out of shell history, but `backprop ui` deliberately ignores that
+  variable, so following the hint launched without the credential. They now
+  point at `--auth-file`.
+
 ## [1.8.0] - 2026-10-01
 
 ### Added
@@ -855,7 +1404,11 @@ A minor release that takes the project from "polished v1" to "real v1" via a 10-
 
 ---
 
-[Unreleased]: https://github.com/mcp-tool-shop-org/backpropagate/compare/v1.7.2...HEAD
+[Unreleased]: https://github.com/mcp-tool-shop-org/backpropagate/compare/v1.8.3...HEAD
+[1.8.3]: https://github.com/mcp-tool-shop-org/backpropagate/compare/v1.8.2...v1.8.3
+[1.8.2]: https://github.com/mcp-tool-shop-org/backpropagate/compare/v1.8.1...v1.8.2
+[1.8.1]: https://github.com/mcp-tool-shop-org/backpropagate/compare/v1.8.0...v1.8.1
+[1.8.0]: https://github.com/mcp-tool-shop-org/backpropagate/compare/v1.7.2...v1.8.0
 [1.7.2]: https://github.com/mcp-tool-shop-org/backpropagate/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/mcp-tool-shop-org/backpropagate/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/mcp-tool-shop-org/backpropagate/compare/v1.6.0...v1.7.0

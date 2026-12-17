@@ -41,6 +41,10 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("BACKPROPAGATE_UI__OUTPUT_DIR", raising=False)
     monkeypatch.delenv("APPDATA", raising=False)
+    # The Models page follows HF_HOME & co. (ui-v2 P2); keep the cache under
+    # the fake home whatever the machine running the tests has set.
+    for var in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME"):
+        monkeypatch.delenv(var, raising=False)
     return SimpleNamespace(
         home=home.resolve(),
         out=(home / ".backpropagate" / "ui-outputs").resolve(),
@@ -187,8 +191,8 @@ class TestRunsStateLoad:
 
 
 class TestRunsStateOverride:
-    def test_benign_override_directory_is_read(self, sandbox, tmp_path):
-        other = tmp_path / "elsewhere"
+    def test_benign_override_directory_is_read(self, sandbox):
+        other = sandbox.out / "elsewhere"
         mgr = RunHistoryManager(str(other))
         mgr.record_run({"run_id": "from-override", "status": "completed",
                         "started_at": "2026-01-01T00:00:00"})
@@ -266,11 +270,24 @@ class TestRunsStateOverride:
         s.set_output_dir_override(ok)
         assert s.output_dir_override == ok
 
-    def test_override_with_no_history_dir_reports_missing(self, sandbox, tmp_path):
+    def test_override_with_no_history_dir_reports_missing(self, sandbox):
         s = us.RunsState()
-        s.output_dir_override = str(tmp_path / "does-not-exist")
+        s.output_dir_override = str(sandbox.out / "does-not-exist")
         s.load_runs()
         assert s.error.startswith("No run history at")
+
+    def test_override_outside_the_sandbox_is_refused(self, sandbox, tmp_path):
+        outside = tmp_path / "elsewhere"
+        outside.mkdir()
+        RunHistoryManager(str(outside)).record_run(
+            {"run_id": "hidden", "status": "completed", "started_at": "2026-01-01"}
+        )
+        s = us.RunsState()
+        s.output_dir_override = str(outside)
+        s.load_runs()
+        assert s.runs == []
+        assert "outside the UI output folder" in s.error
+        assert str(outside) not in s.error
 
 
 class TestRunsStateFilterAndErrors:
@@ -315,8 +332,8 @@ class TestRunDetailLoad:
         (root / "training.log").write_text(
             "step 1 loaded /home/alice/.cache/huggingface/hub/model\nplain line\n", encoding="utf-8")
 
-    def test_full_run_populates_every_section(self, sandbox, monkeypatch, tmp_path):
-        cp = tmp_path / "ckpts"
+    def test_full_run_populates_every_section(self, sandbox, monkeypatch):
+        cp = sandbox.out / "ckpts"
         self._make_checkpoints(cp)
         _seed(sandbox, run_id="runfull1", checkpoint_path=str(cp),
               loss_history=[1.0, 0.5, "x", True, None], steps=100,
@@ -329,7 +346,7 @@ class TestRunDetailLoad:
         assert (s.status, s.model, s.duration, s.final_loss) == (
             "completed", "Qwen/Qwen2.5-7B", "12s", "0.1235")
         assert s.completed_at == "2026-09-01T10:05:00"
-        assert "alice" not in s.dataset and "<redacted-path>" in s.dataset  # redacted
+        assert s.dataset == "train.jsonl"  # the file name, no home dir (ui-v2 P2)
         assert s.loss_history == [1.0, 0.5, 1.0]  # non-numeric dropped (bool is an int subclass)
         assert s.loss_chart_data[0] == {"step": 0, "loss": 1.0}
         hp = {row["key"]: row["value"] for row in s.hyperparameters}
@@ -340,9 +357,12 @@ class TestRunDetailLoad:
         assert any("<redacted-path>" in line for line in s.log_lines)
         assert not any("alice" in line for line in s.log_lines)
         assert "plain line" in s.log_lines
-        # the full checkpoint path stays server-side; the client-facing var is redacted
+        # the full checkpoint path stays server-side; the client sees it relative
+        # to the UI output folder (never the home folder)
         assert s._checkpoint_path == str(cp)
-        assert s.checkpoint_path_display == us._redact_action(str(cp))
+        assert s.checkpoint_path_display == us._display_output_path(str(cp))
+        assert str(sandbox.home) not in s.checkpoint_path_display
+        assert s.checkpoint_path_display.endswith(cp.name)
 
     def test_long_values_are_truncated_in_the_hyperparameter_table(self, sandbox, monkeypatch):
         _seed(sandbox, run_id="longval", failure_reason="x" * 500,
@@ -430,10 +450,10 @@ class TestRunDetailLoad:
         s.load_run()
         assert (s.duration, s.final_loss) == ("-", "-") and s.loss_history == []
 
-    def test_checkpoint_dir_walk_failure_is_tolerated(self, sandbox, monkeypatch, tmp_path):
+    def test_checkpoint_dir_walk_failure_is_tolerated(self, sandbox, monkeypatch):
         """Mocked: ``Path.iterdir`` raises ``OSError`` for the checkpoint dir."""
-        cp = tmp_path / "ck"
-        cp.mkdir()
+        cp = sandbox.out / "ck"
+        cp.mkdir(parents=True)
         _seed(sandbox, run_id="walkfail", checkpoint_path=str(cp))
         real = Path.iterdir
 
@@ -447,10 +467,10 @@ class TestRunDetailLoad:
         s.load_run()
         assert s.checkpoints == [] and s.status == "completed" and s.error == ""
 
-    def test_unreadable_log_is_tolerated(self, sandbox, monkeypatch, tmp_path):
+    def test_unreadable_log_is_tolerated(self, sandbox, monkeypatch):
         """Mocked: ``open`` raises ``OSError`` for training.log."""
-        cp = tmp_path / "ck2"
-        cp.mkdir()
+        cp = sandbox.out / "ck2"
+        cp.mkdir(parents=True)
         (cp / "training.log").write_text("hello", encoding="utf-8")
         _seed(sandbox, run_id="logfail", checkpoint_path=str(cp))
         real_open = builtins.open
@@ -465,14 +485,27 @@ class TestRunDetailLoad:
         s.load_run()
         assert s.log_lines == [] and s.status == "completed"
 
-    def test_log_tail_is_capped_at_200_lines(self, sandbox, monkeypatch, tmp_path):
-        cp = tmp_path / "ck3"
-        cp.mkdir()
+    def test_log_tail_is_capped_at_200_lines(self, sandbox, monkeypatch):
+        cp = sandbox.out / "ck3"
+        cp.mkdir(parents=True)
         (cp / "training.log").write_text("\n".join(f"line {i}" for i in range(500)), encoding="utf-8")
         _seed(sandbox, run_id="biglog", checkpoint_path=str(cp))
         s = _detail_state("biglog")
         s.load_run()
         assert len(s.log_lines) == 200 and s.log_lines[-1] == "line 499"
+
+    def test_checkpoint_outside_the_sandbox_is_not_listed_or_read(self, sandbox, tmp_path):
+        outside = tmp_path / "outside-ck"
+        outside.mkdir()
+        (outside / "child").mkdir()
+        (outside / "training.log").write_text("SECRET-LOG\n", encoding="utf-8")
+        _seed(sandbox, run_id="outsiderun", checkpoint_path=str(outside))
+        s = _detail_state("outsiderun")
+        s.load_run()
+        assert s.status == "completed" and s.error == ""
+        assert s.checkpoints == [] and s.log_lines == []
+        assert s._export_source == ""
+        assert "SECRET-LOG" not in " ".join(s.log_lines)
 
 
 # =============================================================================
@@ -753,8 +786,8 @@ class TestModelsStateLoad:
     def test_missing_cache_reports_a_redacted_message(self, sandbox):
         s = us.ModelsState()
         s.load_models()
-        assert s.models == [] and s.total_size_mb == "0" and s.loading is False
-        assert s.error.startswith("No HF cache at") and str(sandbox.home) not in s.error
+        assert s.models == [] and s.total_size_label == "" and s.loading is False
+        assert s.error.startswith("No Hugging Face cache at ~/") and str(sandbox.home) not in s.error
         assert s.cache_dir_display and str(sandbox.home) not in s.cache_dir_display
         assert s._cache_dir == str(sandbox.cache)
 
@@ -769,7 +802,7 @@ class TestModelsStateLoad:
         assert [m["name"] for m in s.models] == ["meta-llama/Llama-3.1-8B", "org/small"]
         assert s.models[0]["dir_name"] == "models--meta-llama--Llama-3.1-8B"
         assert s.models[0]["size_mb"] == "3.0" and s.models[1]["size_mb"] == "0.0"
-        assert s.total_size_mb == "3.0" and s.last_loaded_at
+        assert s.total_size_label == "3.0 MB" and s.last_loaded_at
         assert s.models[0]["last_modified"] != "-"
 
     def test_name_with_single_separator_unmangles_once(self, sandbox):
@@ -792,7 +825,7 @@ class TestModelsStateLoad:
         s = us.ModelsState()
         s.load_models()
         assert s.error.startswith("Cannot walk HF cache") and str(sandbox.home) not in s.error
-        assert s.models == [] and s.total_size_mb == "0" and s.loading is False
+        assert s.models == [] and s.total_size_label == "" and s.loading is False
 
     def test_unstatable_entries_count_as_zero_bytes_and_unknown_mtime(self, sandbox, monkeypatch):
         """Mocked: after the model dir is recognised, ``Path.rglob`` raises and ``Path.stat``
@@ -875,7 +908,7 @@ class TestModelsStateDelete:
             pytest.skip("symlink creation not permitted on this host")
         s = us.ModelsState()
         s.delete_model("models--evil--link")
-        assert "symlinked cache entry" in s.error and str(sandbox.home) not in s.error
+        assert "symlink or junction" in s.error and str(sandbox.home) not in s.error
         assert (victim / "keep.txt").read_text(encoding="utf-8") == "precious"
         assert s.deleting_dir == ""
 
@@ -1025,6 +1058,39 @@ class TestHandleUploadHappyPaths:
         _upload(s, [_Reader(b"a,b\n1,2\n", "t.csv")])
         assert s.upload_error == "" and s._uploaded_path.endswith("t.csv")
         assert s.upload_count == 1
+        # The page says why there is no preview, and that the file is still usable.
+        assert "Only .jsonl and .json" in s.inspect_note
+        assert "can still be used for training" in s.inspect_note
+        assert (s.record_count, s.preview_records, s.cleanup_summary) == (0, [], "")
+
+    def test_txt_and_parquet_upload_with_content_sniffing_on(self, sandbox):
+        text = us.DatasetState()
+        _upload(text, [_Reader(b"plain notes\n", "notes.txt")])
+        assert text.upload_error == "" and text.uploaded_basename == "notes.txt"
+        table = us.DatasetState()
+        _upload(table, [_Reader(b"PAR1" + b"\x00" * 12, "rows.parquet")])
+        assert table.upload_error == "" and table.uploaded_basename == "rows.parquet"
+
+    def test_a_second_upload_of_the_same_name_keeps_the_first_bytes(self, sandbox):
+        s = us.DatasetState()
+        _upload(s, [_Reader(b'{"text": "first"}\n', "data.jsonl")])
+        first = Path(s._uploaded_path)
+        before = first.read_bytes()
+        _upload(s, [_Reader(b'{"text": "second"}\n', "data.jsonl")])
+        assert first.read_bytes() == before
+        assert s.uploaded_basename == "data-2.jsonl"
+        assert Path(s._uploaded_path).read_bytes().startswith(b'{"text": "second"')
+
+    def test_upload_name_exhaustion_leaves_the_existing_file(self, sandbox, monkeypatch):
+        monkeypatch.setattr(us, "_UPLOAD_NAME_ATTEMPTS", 1)
+        s = us.DatasetState()
+        _upload(s, [_Reader(b'{"text": "first"}\n', "data.jsonl")])
+        first = Path(s._uploaded_path)
+        before = first.read_bytes()
+        _upload(s, [_Reader(b'{"text": "second"}\n', "data.jsonl")])
+        assert "too many files" in s.upload_error
+        assert first.read_bytes() == before
+        assert s.upload_count == 1
 
     def test_missing_filename_falls_back_to_unnamed(self, sandbox):
         s = us.DatasetState()
@@ -1049,16 +1115,18 @@ class TestHandleUploadHappyPaths:
         assert s.upload_error == "" and (sandbox.out / "uploads" / "one.jsonl").exists()
 
     def test_stats_failure_never_blocks_the_upload(self, sandbox, monkeypatch):
-        """Mocked: ``datasets.get_dataset_stats`` raises."""
-        import backpropagate.datasets as ds
+        """Mocked: reading the file for the preview raises."""
+        import backpropagate.dataset_prep as prep
 
         def boom(*a, **k):
-            raise RuntimeError("stats exploded")
+            raise RuntimeError(f"stats exploded in {sandbox.home}")
 
-        monkeypatch.setattr(ds, "get_dataset_stats", boom)
+        monkeypatch.setattr(prep, "summarise_dataset", boom)
         s = us.DatasetState()
         _upload(s, [_Reader(b'{"text": "a"}\n', "ok.jsonl")])
         assert s.upload_error == "" and s.upload_count == 1 and s.record_count == 0
+        assert "could not be read for a preview" in s.inspect_note
+        assert str(sandbox.home) not in s.inspect_note and "exploded" not in s.inspect_note
 
     def test_temp_file_cleanup_failure_is_tolerated(self, sandbox, monkeypatch):
         """Mocked: ``Path.unlink`` raises ``OSError`` while cleaning the staging file."""

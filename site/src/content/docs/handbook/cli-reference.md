@@ -46,10 +46,18 @@ backprop train --data my_data.jsonl --model Qwen/Qwen2.5-7B-Instruct --steps 100
 | `--samples` | unset | Maximum samples to use from the dataset (must be > 0). |
 | `--batch-size` | `auto` | Per-device batch size. `auto` queries GPU VRAM. |
 | `--lr` | `2e-4` | Learning rate (must be > 0). |
-| `--lora-r` | `256` | LoRA rank (must be > 0). v1.3 default; pass `--lora-preset=fast` for the v1.2.x rank-16 footprint. |
+| `--lora-r` | unset (the preset's rank) | LoRA rank (must be > 0). Unset, the rank comes from `--lora-preset`: 256, 64 or 16. Setting it turns the automatic preset choice off. |
+| `--lora-alpha` | unset (settings `512`) | **1.8.2** — LoRA alpha (scaling); must be > 0. Default is `BACKPROPAGATE_LORA__LORA_ALPHA`. `--mode lora` only. |
+| `--lora-dropout` | unset (settings `0.05`) | **1.8.2** — LoRA dropout, `0 <= x < 1`. Default is `BACKPROPAGATE_LORA__LORA_DROPOUT`. `--mode lora` only. |
+| `--target-modules` | unset (settings `all-linear`) | **1.8.2** — LoRA target modules for this run only: comma-separated module names (`q_proj,v_proj`) or the literal `all-linear`. Overrides the settings value (and `--lora-preset`'s modules) in both the Unsloth and the transformers loader. Empty entries and names that are not identifiers (dots allowed) exit `1` with `[INPUT_VALIDATION_FAILED]`. `--mode lora` only. |
+| `--no-4bit` | off | **1.8.2** — load the base model unquantized (16-bit) for LoRA instead of 4-bit QLoRA. Needs more VRAM (`backprop estimate-vram --no-4bit` shows how much). Ignored with `--mode full`, which already loads unquantized. |
+| `--run-name` | unset | **1.8.2** — experiment-tracker run name (W&B / MLflow / TensorBoard) for this run. Default: a generated `backprop-<run_id>`. Has no effect with `--report-to none`. |
+| `--no-gradient-checkpointing` | off | **1.8.2** — turn gradient checkpointing off (faster, uses more VRAM). Ignored with `--mode full`, which always checkpoints (a warning is logged). |
+| `--gpu-max-temp` | unset | **1.8.2** — stop the run cleanly, saving a checkpoint, when the GPU stays at or above this temperature (C) for 3 consecutive readings taken every 5 s. Range `50`–`105`. Uses the same cooperative stop as the UI Stop button, never a kill. Needs a readable GPU temperature (pynvml or `nvidia-smi`); with none the limit never trips. |
 | `--output`, `-o` | `./output` | Output directory. |
 | `--no-unsloth` | off | Disable Unsloth even if available. |
-| `--lora-preset` | `quality` | One of `quality` / `fast`. `quality` = rank 256 + all-linear + 10× LR (v1.3 default, matches full fine-tuning per Biderman 2024). `fast` = rank 16 + q+v + 1× LR (v1.2.x footprint). |
+| `--report-to` | `auto` | **1.8.2** — experiment tracker: `auto` / `none` / `wandb` / `tensorboard` / `mlflow`. `auto` uses every tracker that is installed, and W&B only when it is logged in (`wandb login` or `WANDB_API_KEY`) or `WANDB_MODE` is `offline` / `disabled`. `none` turns tracking off. Naming `wandb` when it is installed but not logged in stops the run with `CONFIG_INVALID_SETTING` before the model loads. |
+| `--lora-preset` | `auto` | One of `auto` / `quality` / `balanced` / `fast`. The LoRA shape. `quality` = rank 256, alpha 512, every linear layer. `balanced` = rank 64, alpha 128, every linear layer (a 7B model on a 16 GB card: about 11 GB at batch 1). `fast` = rank 16, alpha 32, `q_proj` and `v_proj` only. `auto` uses the largest of the three whose estimate fits within 85% of the GPU memory that is free, and says so in the log when it is not `quality`. Giving `--lora-r`, `--lora-alpha` or `--target-modules` turns the automatic choice off. The preset does not change the learning rate. Before 1.8.2 this flag was accepted and had no effect. |
 | `--use-dora` | off | Enable DoRA (Weight-Decomposed Low-Rank Adaptation). Rank-8 DoRA ≈ rank-32 LoRA quality, zero inference overhead. Requires `peft>=0.10`. |
 | `--no-packing` | (packing ON by default) | Disable sample packing. Default ON gives 1.7-3× throughput; disable only if you hit packing-incompatible behavior. |
 | `--init-lora-weights` | `default` | One of `default` / `pissa` / `loftq`. PiSSA + LoftQ recover quality lost during QLoRA quantization at zero runtime cost. |
@@ -92,12 +100,23 @@ backprop multi-run --data my_data.jsonl --runs 5 --steps 100
 | `--steps` | `100` | Steps per run. |
 | `--samples` | `1000` | Samples per run. The matching Python-API knob is `samples_per_run`. |
 | `--merge-mode` | `slao` | One of `slao` / `simple`. |
+| `--lr` | unset (`2e-4`) | **1.8.2** — starting learning rate (must be > 0). The sweep still decays it across runs, ending at a quarter of the start (the default `2e-4` → `5e-5` shape). |
+| `--batch-size` | `auto` | **1.8.2** — per-device batch size: `auto` or a positive integer. Applies to every run. |
+| `--lora-r` | unset (the preset's rank) | **1.8.2** — LoRA rank (must be > 0). Applies to every run. |
+| `--lora-alpha` | unset (settings `512`) | **1.8.2** — same as `backprop train`. |
+| `--lora-dropout` | unset (settings `0.05`) | **1.8.2** — same as `backprop train`. |
+| `--target-modules` | unset (settings `all-linear`) | **1.8.2** — same as `backprop train`. |
+| `--no-4bit` | off | **1.8.2** — same as `backprop train`. |
+| `--run-name` | unset | **1.8.2** — experiment-tracker run name; run N is reported as `NAME-runN` (`NAME-run1`, `NAME-run2`, ...). Default: a generated `backprop-<run_id>-run-NNN`. |
+| `--no-gradient-checkpointing` | off | **1.8.2** — same as `backprop train`. |
+| `--gpu-max-temp` | unset | **1.8.2** — same as `backprop train`, but a trip saves the current run and ends the whole session (the runs already merged are kept). |
 | `--output`, `-o` | `./output` | Output directory. |
-| `--lora-preset` | `quality` | Same as `backprop train`. |
+| `--lora-preset` | `auto` | Same as `backprop train`. |
 | `--use-dora` | off | Same as `backprop train`. |
 | `--no-packing` | (packing ON by default) | Same as `backprop train`. |
 | `--init-lora-weights` | `default` | Same as `backprop train`. |
 | `--optim` | auto | Same as `backprop train`. |
+| `--report-to` | `auto` | **1.8.2** — same as `backprop train`; applies to every run. |
 | `--mode` | `lora` | **v1.4** — same `lora` / `full` semantics as `backprop train`. The mode applies to every run in the multi-run loop. Same 4B parameter ceiling + `RUNTIME_FULL_FT_MODEL_TOO_LARGE` gate. |
 | `--method` | `sft` | Multi-run trains with SFT only. `orpo`, `simpo` and `kto` are refused with an error (exit 1) until the multi-run backend supports them; through v1.7.2 they were accepted and silently ignored, so the runs trained SFT. For a single preference-tuning run use `backprop train --method ...`. |
 | `--merge-strategy` | `qiao_mahdavi` | **v1.5** — per-tensor LoRA merge rule. `qiao_mahdavi` (default) = the v1.4 SLAO merge (behavior-preserving). `linear` = plain weighted average. `ties` = trim + elect-sign + disjoint-merge (uses `--ties-trim`). `dare` = Bernoulli-drop + rescale (uses `--dare-drop-rate`). All stay mergeable with zero inference cost. Applies only with `--merge-mode slao`. |
@@ -302,19 +321,22 @@ Launch the Reflex (Radix UI) web interface.
 backprop ui --port 7862
 ```
 
+Open the URL the banner prints, `http://127.0.0.1:7862/?token=...`. Without `--auth`, each launch generates a new token, and the UI answers `401` to anything that has neither the token nor the session cookie it sets. `backprop ui` runs Reflex in production mode on that one port: the first start installs the frontend toolchain and builds it, which can take a minute or two; later starts take about 20 seconds. Wait for the `App running at` line. Ctrl+C stops the UI; if Reflex has not exited 10 seconds later, `backprop ui` kills its process tree (a second Ctrl+C skips the wait).
+
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--port`, `-p` | `7862` | Port to bind (1..65535). |
-| `--host` | `127.0.0.1` | Bind host. Non-loopback values (e.g. `0.0.0.0`, LAN IP) require `--auth user:pass` post-v1.2.0; otherwise the runtime exits `1` with `[RUNTIME_UI_AUTH_NOT_ENFORCED]`. **v1.3:** the value is now actually threaded to the Reflex backend via `--backend-host` (v1.1.0 → v1.2.x silently stayed loopback-only). |
-| `--share` | off | Publish via a public tunnel. Requires `--auth user:pass` post-v1.2.0; otherwise the runtime exits `1` with `[RUNTIME_UI_AUTH_NOT_ENFORCED]`. The v1.2.0 FastAPI middleware enforces the credential on every request and the `/_event` WebSocket upgrade. **v1.3:** implemented as a real `cloudflared` tunnel (v1.1.0 → v1.2.x was a silent no-op). Requires `cloudflared` on `PATH` — install from <https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/>. The announced `https://*.trycloudflare.com` URL is added to the auth middleware's Host + Origin allowlist via `BACKPROPAGATE_UI_SHARE_HOST`. The CLI waits up to `BACKPROPAGATE_CLOUDFLARED_TIMEOUT` seconds (default `30`) for the URL to appear. |
-| `--auth USER:PASS` | unset | Enable HTTP Basic auth on the Reflex UI. Required when `--share` or non-loopback `--host` is passed. Validated by `validate_auth_shape` — malformed values (missing colon, empty user or pass, etc.) exit `1` with `INPUT_AUTH_INVALID_SHAPE`. The credential flows into the Reflex subprocess via `BACKPROPAGATE_UI_AUTH`. Inline `--auth` lands in shell history — see `--auth-file` for the shell-history-safe alternative. |
-| `--auth-file PATH` | unset | **v1.3+** — read `user:pass` from `PATH` instead of taking `--auth` on the command line. Same shape validation as `--auth`. Mutually exclusive with `--auth` (passing both exits `1` with `INPUT_AUTH_INVALID_SHAPE`). On POSIX, the file mode is checked: a mode wider than `0600` (group / other readable) emits a warning at startup. Create with `printf 'user:pass' > path && chmod 600 path`. Satisfies the `--share` / non-loopback `--host` gate. Recommended for repeat invocations and shell-history-sensitive deployments. See [recipes → --auth-file](/backpropagate/handbook/recipes/#use---auth-file-for-shell-history-safe-auth). |
+| `--port`, `-p` | `7862` | The one port the UI listens on (1..65535). 1.8.0 and earlier also needed `port + 1`. |
+| `--host` | `127.0.0.1` | Bind host. Non-loopback values (e.g. `0.0.0.0`, LAN IP) require `--auth user:pass` post-v1.2.0; otherwise the runtime exits `2` with `[RUNTIME_UI_AUTH_NOT_ENFORCED]`. **v1.3:** the value is now actually threaded to the Reflex backend via `--backend-host` (v1.1.0 → v1.2.x silently stayed loopback-only). |
+| `--share` | off | Publish via a public tunnel. Requires `--auth user:pass` post-v1.2.0; otherwise the runtime exits `2` with `[RUNTIME_UI_AUTH_NOT_ENFORCED]`. The v1.2.0 FastAPI middleware enforces the credential on every request and the `/_event` WebSocket upgrade. **v1.3:** implemented as a real `cloudflared` tunnel (v1.1.0 → v1.2.x was a silent no-op). Requires `cloudflared` on `PATH` — install from <https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/>. The announced `https://*.trycloudflare.com` URL is added to the auth middleware's Host + Origin allowlist via `BACKPROPAGATE_UI_SHARE_HOST`. The CLI waits up to `BACKPROPAGATE_CLOUDFLARED_TIMEOUT` seconds (default `30`) for the URL to appear. |
+| `--auth USER:PASS` | unset | Enable HTTP Basic auth on the Reflex UI. Required when `--share` or non-loopback `--host` is passed. Validated by `validate_auth_shape` — malformed values (missing colon, empty user or pass, etc.) are rejected while the arguments are parsed, with exit code `2`. The Reflex subprocess gets the username and a salted scrypt verifier of the password (`BACKPROPAGATE_UI_AUTH_USER`, `BACKPROPAGATE_UI_AUTH_VERIFIER`), never the password itself (1.8.1+). Inline `--auth` lands in shell history — see `--auth-file` for the shell-history-safe alternative. |
+| `--auth-file PATH` | unset | **v1.3+** — read `user:pass` from `PATH` instead of taking `--auth` on the command line. Same shape validation as `--auth`; malformed file content exits `64` with `INPUT_AUTH_INVALID_SHAPE`. Mutually exclusive with `--auth` (passing both exits `64` with the same code). On POSIX, the file mode is checked: a mode wider than `0600` (group / other readable) emits a warning at startup. Create with `printf 'user:pass' > path && chmod 600 path`. Satisfies the `--share` / non-loopback `--host` gate. Recommended for repeat invocations and shell-history-sensitive deployments. See [recipes → --auth-file](/backpropagate/handbook/recipes/#use---auth-file-for-shell-history-safe-auth). |
+| `--open-browser` | off | **1.8.2+.** Open your default browser at the startup URL (including the `?token=` link) once the UI accepts connections. Waits up to 3 minutes for the first build. The Microsoft Store tile uses it. |
 
 ### `--share` / `--host` require `--auth` (v1.2.0 contract)
 
-The v1.2.0 FastAPI auth middleware (`backpropagate/ui_app/auth.py::basic_auth_transformer`, wired in `ui_app/app.py` via `rx.App(api_transformer=...)`) enforces credentials on every HTTP route and the `/_event` WebSocket upgrade. `--auth user:pass` flows through `validate_auth_shape` and into the Reflex subprocess via `BACKPROPAGATE_UI_AUTH`. The CLI rails refuse to start in these cases:
+The v1.2.0 FastAPI auth middleware (`backpropagate/ui_app/auth.py::basic_auth_transformer`, wired in `ui_app/app.py` via `rx.App(api_transformer=...)`) enforces credentials on every HTTP route and the `/_event` WebSocket upgrade. `--auth user:pass` flows through `validate_auth_shape`; the Reflex subprocess gets the username and a salted scrypt verifier, never the password (1.8.1+). The CLI rails refuse to start in these cases:
 
-- `backprop ui --share` without `--auth` → exits `1` with `[RUNTIME_UI_AUTH_NOT_ENFORCED]`. A public URL with no credentials is the v1.1.x bug closed by [GHSA-f65r-h4g3-3h9h](https://github.com/mcp-tool-shop-org/backpropagate/security/advisories/GHSA-f65r-h4g3-3h9h) (CVSS 9.8, 2026-05-23).
+- `backprop ui --share` without `--auth` → exits `2` with `[RUNTIME_UI_AUTH_NOT_ENFORCED]`. A public URL with no credentials is the v1.1.x bug closed by [GHSA-f65r-h4g3-3h9h](https://github.com/mcp-tool-shop-org/backpropagate/security/advisories/GHSA-f65r-h4g3-3h9h) (CVSS 9.8, 2026-05-23).
 - `backprop ui --host <non-loopback>` without `--auth` → same code (DNS-rebinding defense per CVE-2024-28224 / CVE-2025-49596 lineage).
 - `backprop ui --auth user:pass` while the `[ui]` extra is degraded (`ENFORCEMENT_AVAILABLE=False`) → same code.
 
@@ -323,8 +345,8 @@ The refuse-to-start contract is enforced one layer deeper inside `ui_app/app.py`
 **For remote access without a public URL, SSH port-forwarding stays the lower-friction option:**
 
 ```bash
-ssh -L 7860:localhost:7860 you@gpu-host
-# Then on your laptop, visit http://localhost:7860
+ssh -L 7862:localhost:7862 you@gpu-host
+# Then on your laptop, open the banner URL: http://127.0.0.1:7862/?token=...
 ```
 
 SSH already handles auth, encryption, and audit — the runtime stays bound to `127.0.0.1` on the remote box and only your forwarded tunnel can reach it.
@@ -455,8 +477,10 @@ backprop eval <run_id> --gate-against <baseline_run_id> --max-regression 0.0
 | `--max-new-tokens` | `128` | Max new tokens per sample generation. |
 | `--max-regression` | `0.0` | Maximum tolerated regression for `--gate-against` (`0.0` = any regression rejects). Raise to allow a small regression. |
 | `--seed` | `0` | Random seed for the re-split + generation determinism. |
-| `--metric` | unset (loss only) | **v1.6** — deterministic, judge-free task metric to compute against `--references`. Repeatable. One of `normalized_exact_match` / `token_f1` / `contains` / `regex` / `pass_rate` (default pair `normalized_exact_match` + `token_f1` when `--references` is given without `--metric`). Populates `EvalResult.task_metrics` + a bootstrap `metric_ci`. No LLM judge. |
+| `--metric` | unset (loss only) | **v1.6** — deterministic, judge-free task metric to compute against `--references`. Repeatable. One of `normalized_exact_match` / `token_f1` / `contains` / `regex` / `pass_rate` (`pass_rate` runs generated code and needs `--allow-code-exec`) (default pair `normalized_exact_match` + `token_f1` when `--references` is given without `--metric`). Populates `EvalResult.task_metrics` + a bootstrap `metric_ci`. No LLM judge. |
 | `--references` / `--eval-set` | unset | **v1.6** — JSONL of `{prompt, reference}` (or `{prompt, references:[...]}`) rows scored by `--metric`. Without it, eval stays loss + perplexity + generations as before. |
+| `--allow-code-exec` | off | Required for `--metric pass_rate`, which **runs the model's generated code on this machine**. Each sample runs in a separate Python process with a timeout, a stripped environment, a temporary working directory and (on Linux/macOS) CPU, memory and file-size limits. It is **not a sandbox**: the code runs as your user, with your file and network access. Same as `BACKPROPAGATE_ALLOW_CODE_EVAL=1`. Without it, `pass_rate` fails with `INPUT_VALIDATION_FAILED` before the model loads. |
+| `--code-exec-timeout` | unset | Seconds each `pass_rate` sample may run; unset means 10. A sample that runs longer is killed and scores 0. |
 | `--gate-metric` | unset | **v1.6** — task metric(s) the eval-gate must not regress, *in addition to* held-out loss (the gate is now a conjunction — loss non-regress AND each gated metric non-regress beyond a noise band, comparing the delta to the bootstrap CI rather than zero). Repeatable. Warns when the held-out set is underpowered (`eval_n < 100`). |
 | `--json` | off | Emit the eval outcome (single / diff / gate) as JSON under a `schema_version` field for CI consumers (now includes `task_metrics`, `eval_n`, `metric_ci`). |
 
@@ -477,9 +501,75 @@ backprop estimate-vram --json                                # machine-readable
 |------|---------|-------------|
 | `model` (positional) | `Qwen/Qwen2.5-7B-Instruct` | Model name (used only for the printed header — VRAM tiers are model-agnostic). |
 | `--vram-gb` | unset (auto-detect) | Override the detected VRAM (in GB) so you can simulate the table for a card you don't currently have. Default: query the primary CUDA device. Range: `(0, 512]`. |
-| `--json` | off | Emit the table as JSON for CI / scripting consumers. |
+| `--no-4bit` | off | **1.8.2** — estimate with an unquantized (16-bit) base model instead of the default 4-bit QLoRA base, matching `backprop train --no-4bit`. Also triggers the per-config estimate. |
+| `--target-modules TEXT` | all-linear | **1.8.2** — LoRA target modules for the per-config estimate (`q_proj,v_proj`, or `all-linear`), matching `backprop train --target-modules`. Sizes the adapter. |
+| `--calibrate` | off | **1.8.2** — measure this model's training memory on the GPU that is running, and store it. Runs a few very short real training probes (batch 1-2, up to 1,024 tokens), each only if it is predicted to fit, with the process capped below the free VRAM so an overrun fails cleanly. Later estimates for this model on this GPU use the measurement (shown as `source: measured`). Uses `--mode` and `--no-4bit`. Exit `2` with `RUNTIME_VRAM_CALIBRATION_FAILED` if nothing could be measured. |
+| `--no-calibration` | off | **1.8.2** — ignore a stored measurement and use the built-in formula. `--vram-gb` does this too, since a measurement belongs to the GPU it was made on. |
+| `--no-gradient-checkpointing` | off | **1.8.2** — estimate LoRA activations without gradient checkpointing (every layer's activations kept), matching `backprop train --no-gradient-checkpointing`. Ignored with `--mode full`, which always checkpoints. |
+| `--json` | off | Emit the table as JSON for CI / scripting consumers. The payload carries `quantize_base` (`true` for the default 4-bit base, `false` with `--no-4bit`). |
 
 Useful before starting a long training run on a card you haven't profiled, or while sizing infra spend.
+
+## `backprop colab`
+
+Generate, execute, and merge horizontal Google Colab Compute Units (`colab-runner >= 0.4.0`) fine-tuning workspaces. Defaults to `T4` (`fp16` 4-bit QLoRA on `sm_75`, `pool_ceiling = 2`) for **`2x T4` horizontal task sharding** and guards Standard-only shapes (`L4` / `G4`).
+
+```bash
+# Plan a 2x T4 sharded QLoRA sweep ($0.00)
+backprop colab plan --model Qwen/Qwen2.5-7B-Instruct --dataset data.jsonl --seeds 42,43 --out ./colab-run
+
+# Dry-run or local CPU verify via colab-runner ($0.00)
+backprop colab run --out ./colab-run --dry
+backprop colab run --out ./colab-run --local-cpu
+
+# Deterministically merge collected shard outputs
+backprop colab merge --out ./colab-run
+```
+
+### `backprop colab plan`
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--model`, `-m` | **required** | Model name or local path to fine-tune. |
+| `--data`, `--dataset`, `-d` | **required** | Training dataset path or HuggingFace repo ID. |
+| `--out`, `-o` | `./colab-run` | Output workspace directory (`colab-window.toml`, `jobs.json`, `run_backprop_shard.py`, `shard_plan.json`). |
+| `--seeds` | `42,43` | Comma-separated seed list to shard horizontally across workers. |
+| `--card` | `T4` | Colab card (`T4`, `L4`, `A100`, `G4`, `CPU`). `T4` auto-selects `fp16` 4-bit QLoRA (`sm_75`). |
+| `--shape` | unset (card default) | Runtime shape (`standard` or `high-mem`; Standard-only cards downgrade safely). |
+| `--shards` | unset (auto) | Total horizontal shards (`min(len(seeds), pool_ceiling)`). |
+| `--workers` | unset (card ceiling) | Concurrent Colab VMs (clamped to the card's pool ceiling, e.g. `2` for `T4`). |
+| `--cap` | `4.0` | Total Compute Units (CU) budget cap across all shards. |
+| `--max-rate` | unset (card rate) | Launch-time CU/hr rate ceiling. |
+| `--wall-s` | `3600` | Per-shard wall-clock timeout in seconds (`>= 60`). |
+| `--steps` | `100` | Training steps per shard job. |
+| `--lora-r` | `16` | LoRA rank per shard job. |
+| `--json` | off | Print the shard plan JSON to stdout. |
+
+### `backprop colab run`
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--spec` | unset (`<out>/colab-window.toml`) | Path to a generated `colab-window.toml` manifest. |
+| `--out`, `-o` | `./colab-run` | Workspace directory containing `colab-window.toml` and `shards/`. |
+| `--card` | `T4` | Colab card override (`T4`, `L4`, `A100`, `G4`, `CPU`). |
+| `--shape` | unset (card default) | Runtime shape (`standard` or `high-mem`). |
+| `--shards` | `2` | Total shards to execute. |
+| `--workers` | unset (card ceiling) | Concurrent worker VMs. |
+| `--cap` | `4.0` | Total CU cap across the shard pool. |
+| `--max-rate` | unset | Optional launch-time CU/hr ceiling. |
+| `--wall-s` | unset | Optional per-shard wall-clock limit in seconds. |
+| `--dry` | off | Validate spec and print the shard execution plan at `$0.00`. |
+| `--local-cpu` | off | Execute the shard worker locally on CPU at `$0.00`. |
+| `--resume` | off | Resume an interrupted shard run via `colab_runner shard run --resume`. |
+| `--json` | off | Print the run summary JSON to stdout. |
+
+### `backprop colab merge`
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--out`, `-o` | `./colab-run` | Workspace directory containing `shards/shard_*/outputs/`. |
+| `--merged-out` | unset (`<out>/merged_shards.jsonl`) | Destination path for the deduplicated, deterministically sorted JSONL output. |
+| `--json` | off | Print the merge receipt JSON to stdout. |
 
 ## See also
 

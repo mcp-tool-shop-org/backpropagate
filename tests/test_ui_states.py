@@ -20,12 +20,10 @@ This file establishes the contract for the four state classes:
    happy-path value (asserts the field updated) and one error-path value
    (asserts the error string is populated AND the field either stays at the
    prior value or is clamped to a documented bound).
-3. **Start handlers (CLIUI-B-001 UI honesty floor)** — ``start_training``,
-   ``start_multi_run``, ``start_export`` do NOT fake a loading spinner /
-   in-progress run (UI-driven training is not wired yet; the real
-   background-task hookup is CLIUI-B-002, deferred to the feature pass). They
-   stay ``idle`` and surface ``cli_notice`` pointing at the matching
-   ``backprop`` shell command. ``detect_format_stub`` remains a stub. These
+3. **Start handlers** — since ui-v2 P1/P2 ``start_training``,
+   ``start_multi_run`` and ``start_export`` start real jobs through the
+   JobManager (a child process; never training in the server). The
+   multi-run and export pages hand their job to ``TrainState.start_job``. These
    pin the honesty contract; a regression that re-grew the fake loading
    spinner — or, worse, wired a real subprocess call here — fails loudly.
 
@@ -83,21 +81,18 @@ class TestTrainStateDefaults:
         assert state.steps == 100
         assert state.batch_size == "auto"
         assert state.learning_rate == 2e-4
-        # TESTS-A-006 (v1.4 Wave 2 amend): TrainState.lora_r defaults to 16
-        # here, but the CLI argparse default is 256 (v1.3 BACKEND-1 quality
-        # preset per Biderman 2024 + Thinking Machines 2025). This divergence
-        # is intentional pending a product decision on whether ui_state.py
-        # defaults should be bumped to match the CLI quality preset. Tracked
-        # in WAVE_6A_TODO.md as a v1.5 candidate for the Wave 5 feature audit.
-        # The test pins the as-shipped UI default; do not silently update to
-        # 256 without the product-side change in ui_state.py:314 / :508.
-        assert state.lora_r == 16
-        assert state.lora_alpha == 32
+        # ui-v2 P3 (resolves TESTS-A-006): the form opens on the CLI's own
+        # defaults, the v1.3 "quality" LoRA shape (r 256, alpha 512, all
+        # linear layers) on a 4-bit base with SFT.
+        assert state.preset == "qwen2.5-7b"
+        assert state.lora_r == 256
+        assert state.lora_alpha == 512
         assert state.lora_dropout == 0.05
-        assert state.quantization == "4-bit"
-        assert state.gpu_temp_threshold == 85
+        assert state.target_modules == "all-linear"
+        assert state.train_mode == "qlora"
+        assert state.method == "sft"
+        assert state.gpu_temp_threshold == 90
         assert state.gradient_checkpointing is True
-        assert state.flash_attention is True
 
     def test_initial_runtime_state_is_idle(self):
         """The live-run telemetry fields start at zero/idle."""
@@ -243,29 +238,29 @@ class TestTrainStateSetters:
         assert state.target_modules == prior  # unchanged
         assert state.target_modules_error != ""
 
-    def test_set_quantization_accepts_documented_values(self):
-        """Quantization clamps to {4-bit, 8-bit, 16-bit}."""
+    def test_set_train_mode_accepts_documented_values(self):
+        """ui-v2 P3: the mode picker is qlora | lora | full."""
         from backpropagate.ui_state import TrainState
 
         state = TrainState()
-        state.set_quantization("8-bit")
-        assert state.quantization == "8-bit"
+        state.set_train_mode("lora")
+        assert state.train_mode == "lora"
 
-    def test_set_quantization_rejects_invalid_silently(self):
-        """Invalid quantization is silently rejected (value unchanged)."""
+    def test_set_train_mode_rejects_invalid_silently(self):
+        """Invalid mode is silently rejected (value unchanged)."""
         from backpropagate.ui_state import TrainState
 
         state = TrainState()
-        state.set_quantization("32-bit")
-        assert state.quantization == "4-bit"  # default preserved
+        state.set_train_mode("8-bit")
+        assert state.train_mode == "qlora"  # default preserved
 
     def test_set_gpu_temp_threshold_clamps_above_max(self):
-        """GPU temp threshold clamps to [40, 110]."""
+        """GPU temp threshold clamps to the CLI's --gpu-max-temp range [50, 105]."""
         from backpropagate.ui_state import TrainState
 
         state = TrainState()
         state.set_gpu_temp_threshold(200)
-        assert state.gpu_temp_threshold == 110  # _GPU_TEMP_MAX
+        assert state.gpu_temp_threshold == 105  # _GPU_TEMP_MAX
         assert "clamped" in state.gpu_temp_threshold_error.lower()
 
     def test_set_gradient_checkpointing_coerces_bool(self):
@@ -278,73 +273,166 @@ class TestTrainStateSetters:
         state.set_gradient_checkpointing(True)
         assert state.gradient_checkpointing is True
 
-    def test_set_flash_attention_coerces_bool(self):
-        """flash_attention setter coerces any truthy to bool."""
+    def test_no_flash_attention_toggle(self):
+        """ui-v2 P3: the trainer has no flash-attention knob, so the form has
+        no checkbox that would do nothing."""
         from backpropagate.ui_state import TrainState
 
-        state = TrainState()
-        state.set_flash_attention(False)
-        assert state.flash_attention is False
+        assert not hasattr(TrainState, "set_flash_attention")
 
 
 class TestTrainStateEventHandlers:
     """Exercise the Start/Stop event handlers.
 
-    CLIUI-B-001 (Stage C UI honesty floor): the Start handlers used to flip
-    ``run_state`` to ``loading`` and append a ``[stub] … clicked`` event,
-    which presented a permanent spinner and the *illusion* of a training run
-    that never actually started. The README advertises UI training, so a
-    fake loading state is a dishonest surface. The handler now stays at
-    ``idle`` (no spinner) and surfaces ``cli_notice`` — an operator-facing
-    "run ``backprop train`` from the shell for now" message. The real
-    background-task hookup (CLIUI-B-002) is deferred to the feature pass.
+    ui-v2 P1: ``start_training`` spawns a real training subprocess via
+    ``ui_jobs.JobManager`` (the CLIUI-B-002 hookup, now landed). The honesty
+    floor survives as the REFUSAL contract: anything that cannot start
+    (invalid form, dataset outside the sandbox, second concurrent run) sets
+    ``job_refusal`` on screen and never touches a fake loading state.
     """
 
-    def test_start_training_does_not_enter_loading_and_surfaces_cli_notice(self):
-        """``start_training`` stays idle (no fake spinner) + sets ``cli_notice``.
-
-        CLIUI-B-001 honesty floor: clicking Start must NOT latch a permanent
-        loading spinner that implies a live run. It surfaces a notice that
-        points the operator at ``backprop train``.
-        """
+    def test_start_training_refuses_without_dataset(self, tmp_path):
+        """No dataset -> refusal on screen, run_state never leaves idle."""
         from backpropagate.ui_state import TrainState
 
         state = TrainState()
         assert state.run_state == "idle"
-        assert state.cli_notice == ""
+        assert state.job_refusal == ""
         state.start_training()
-        # No fake loading spinner — the state never leaves idle.
         assert state.run_state == "idle"
-        # The notice names the CLI command so the operator knows where to go.
-        assert state.cli_notice != ""
-        assert "backprop train" in state.cli_notice
-        # One info-level breadcrumb is appended (kept consistent across the
-        # three Start handlers — CLIUI-B-009).
-        assert len(state.events) == 1
-        assert state.events[0]["level"] == "info"
-        assert "training" in state.events[0]["msg"].lower()
+        assert state.job_refusal != ""
+        assert state.job_id == ""
 
-    def test_start_training_appends_does_not_overwrite_prior_events(self):
-        """Repeated clicks append rather than erase the prior log (CLIUI-B-009)."""
+    def test_start_training_launches_child_process_when_valid(
+        self, tmp_path, monkeypatch
+    ):
+        """A valid spec spawns the child and turns the rail live."""
+        import backpropagate.ui_jobs as ui_jobs
+        import backpropagate.ui_security as sec
+        from backpropagate.ui_state import TrainState
+
+        monkeypatch.setattr(sec, "get_ui_output_dir", lambda: tmp_path)
+        data = tmp_path / "ds.jsonl"
+        data.write_text('{"text": "hi"}\n')
+
+        class _FakeManager:
+            def __init__(self):
+                self.specs = []
+
+            def start(self, spec):
+                self.specs.append(spec)
+                return ui_jobs.JobHandle(
+                    job_id="run_20261001_000000_1_ab12",
+                    run_dir=tmp_path / "run_20261001_000000_1_ab12",
+                    pid=4242,
+                    started_at=0.0,
+                    spec=spec,
+                )
+
+        fake = _FakeManager()
+        monkeypatch.setattr(ui_jobs, "get_job_manager", lambda: fake)
+
+        state = TrainState()
+        state.dataset_path = str(data)
+        state.start_training()
+        assert state.run_state == "active"
+        assert state.job_id.startswith("run_")
+        assert state.job_refusal == ""
+        assert fake.specs and fake.specs[0].kind == "sft"
+        assert fake.specs[0].steps == state.steps
+        assert any("started" in e["msg"] for e in state.events)
+
+    def test_start_training_refusal_when_manager_busy(self, tmp_path, monkeypatch):
+        """A second concurrent start is refused ON SCREEN (handoff rule)."""
+        import backpropagate.ui_jobs as ui_jobs
+        import backpropagate.ui_security as sec
+        from backpropagate.ui_state import TrainState
+
+        monkeypatch.setattr(sec, "get_ui_output_dir", lambda: tmp_path)
+        data = tmp_path / "ds.jsonl"
+        data.write_text('{"text": "hi"}\n')
+
+        class _BusyManager:
+            def start(self, spec):
+                raise ui_jobs.JobRefusedError("A job is already running (run_x).")
+
+        monkeypatch.setattr(ui_jobs, "get_job_manager", lambda: _BusyManager())
+        state = TrainState()
+        state.dataset_path = str(data)
+        state.start_training()
+        assert state.run_state == "idle"
+        assert "already running" in state.job_refusal
+
+    def test_apply_job_event_folds_step_and_terminal(self):
+        """The poller's row-fold drives step/loss/VRAM/temp and terminal state."""
         from backpropagate.ui_state import TrainState
 
         state = TrainState()
-        state.start_training()
-        state.start_training()
-        assert len(state.events) == 2
+        state.job_id = "run_x"
+        state.run_state = "active"
+        state._apply_job_event(
+            {
+                "kind": "step",
+                "step": 12,
+                "total_steps": 40,
+                "loss": 0.42,
+                "vram_reserved_gib": 9.5,
+                "temp_c": 61.0,
+            }
+        )
+        assert state.current_step == 12
+        assert state.job_total_steps == 40
+        assert state.current_loss == 0.42
+        assert state.loss_history == [0.42]
+        assert state.step_history == [12]
+        assert state.vram_used_gb == 9.5
+        assert state.gpu_temp == 61.0
+        # device-wide VRAM keys win over the per-process fallback when present
+        state._apply_job_event(
+            {
+                "kind": "step",
+                "step": 13,
+                "total_steps": 40,
+                "loss": 0.40,
+                "ema_loss": 0.41,
+                "vram_device_used_gib": 12.0,
+                "vram_device_total_gib": 31.8,
+                "vram_reserved_gib": 9.6,
+            }
+        )
+        assert state.vram_used_gb == 12.0
+        assert state.vram_total_gb == 31.8
+        assert state.step_history == [12, 13]
+        assert state.ema_history[-1] == 0.41
+        assert state.loss_label == "0.4000"
+        assert state.ema_loss_label == "0.4100"
+        state._apply_job_event(
+            {"kind": "error", "code": "RUNTIME_OOM", "message": "cuda oom", "hint": "smaller batch"}
+        )
+        assert state.job_error_code == "RUNTIME_OOM"
+        assert state.job_error_hint == "smaller batch"
+        state._finalize_job({"status": "stopped", "output_path": "out/run_x"})
+        assert state.run_state == "stopped"
+        assert state.job_output_path == "out/run_x"
+        assert any("Stopped early" in e["msg"] for e in state.events)
+        state._finalize_job({"status": "crashed"})
+        assert state.run_state == "error"
 
-    def test_stop_training_returns_to_idle_from_active_states(self):
-        """``stop_training`` returns to 'idle' from loading/active/paused."""
+    def test_stop_training_idles_when_no_active_job(self, monkeypatch):
+        """Stop with nothing running is a no-op landing on idle."""
+        import backpropagate.ui_jobs as ui_jobs
         from backpropagate.ui_state import TrainState
 
+        class _IdleManager:
+            def is_alive(self, job_id):
+                return False
+
+        monkeypatch.setattr(ui_jobs, "get_job_manager", lambda: _IdleManager())
         state = TrainState()
-        # Simulate a future live run reaching an active state (Start no longer
-        # sets loading — CLIUI-B-001). Stop must still wind it back to idle.
+        state.job_id = "run_nothing"
         state.run_state = "active"
         state.stop_training()
         assert state.run_state == "idle"
-        # The stop event was appended.
-        assert any("stopped" in e["msg"].lower() for e in state.events)
 
     def test_stop_training_from_idle_is_noop(self):
         """``stop_training`` from idle does NOT modify the state."""
@@ -377,14 +465,10 @@ class TestMultiRunStateDefaults:
         assert state.steps == 100
         assert state.batch_size == "auto"
         assert state.learning_rate == 2e-4
-        # TESTS-A-006 (v1.4 Wave 2 amend): MultiRunState.lora_r defaults
-        # to 16 here, but the CLI argparse default is 256 (v1.3 BACKEND-1
-        # quality preset). The UI surface intentionally lags the CLI
-        # default pending a product decision (see test_ui_states.py:84
-        # for the same context on TrainState). Tracked in WAVE_6A_TODO.md
-        # as a v1.5 candidate for the Wave 5 feature audit.
-        assert state.lora_r == 16
-        assert state.lora_alpha == 32
+        # ui-v2 P3: same CLI defaults as TrainState (quality LoRA shape).
+        assert state.lora_r == 256
+        assert state.lora_alpha == 512
+        assert state.train_mode == "qlora"
         # Multi-Run specific
         assert state.num_runs == 3
         assert state.samples_per_run == 500
@@ -433,12 +517,14 @@ class TestMultiRunStateSetters:
         assert state.samples_per_run_error == ""
 
     def test_set_merge_mode_accepts_documented_values(self):
-        """merge_mode clamps to {slao, weighted, ties}."""
+        """merge_mode clamps to {slao, simple, ties} (the CLI's choices)."""
         from backpropagate.ui_state import MultiRunState
 
         state = MultiRunState()
-        state.set_merge_mode("weighted")
-        assert state.merge_mode == "weighted"
+        state.set_merge_mode("simple")
+        assert state.merge_mode == "simple"
+        state.set_merge_mode("weighted")  # not a CLI merge mode
+        assert state.merge_mode == "simple"
         state.set_merge_mode("ties")
         assert state.merge_mode == "ties"
 
@@ -470,37 +556,17 @@ class TestMultiRunStateSetters:
 
 
 class TestMultiRunStateEventHandlers:
-    """Exercise the Multi-Run Start event handler (CLIUI-B-001 honesty floor)."""
+    """The Multi-Run Start button hands a job to the shared job state (P2)."""
 
-    def test_start_multi_run_does_not_enter_loading_and_surfaces_cli_notice(self):
-        """``start_multi_run`` stays idle (no fake spinner) + sets ``cli_notice``.
-
-        CLIUI-B-001: mirrors ``start_training`` — no permanent loading state,
-        an operator-facing notice pointing at ``backprop multi-run``.
-        """
+    def test_start_multi_run_returns_a_start_job_event_and_fakes_nothing(self):
         from backpropagate.ui_state import MultiRunState
 
         state = MultiRunState()
+        spec = state.start_multi_run()
+        assert spec.handler.fn.__name__ in ("start_job", "refuse")
+        # No local fake progress: the job state (TrainState) owns the run.
         assert state.run_state == "idle"
-        assert state.cli_notice == ""
-        state.start_multi_run()
-        assert state.run_state == "idle"
-        assert state.cli_notice != ""
-        assert "backprop multi-run" in state.cli_notice
-        # CLIUI-B-009: event handling is now consistent with start_training —
-        # append a single info breadcrumb (pre-fix it overwrote the log).
-        assert len(state.events) == 1
-        assert state.events[0]["level"] == "info"
-        assert "multi-run" in state.events[0]["msg"].lower()
-
-    def test_start_multi_run_appends_does_not_overwrite_prior_events(self):
-        """Repeated clicks append rather than erase the prior log (CLIUI-B-009)."""
-        from backpropagate.ui_state import MultiRunState
-
-        state = MultiRunState()
-        state.start_multi_run()
-        state.start_multi_run()
-        assert len(state.events) == 2
+        assert state.events == []
 
 
 # =============================================================================
@@ -512,17 +578,16 @@ class TestExportStateDefaults:
     """Default field values for the Export surface."""
 
     def test_initial_defaults_match_design(self):
-        """Export surface defaults: empty path, lora format, q4_K_M quant."""
+        """Export surface defaults: empty path, lora format, q4_k_m quant."""
         from backpropagate.ui_state import ExportState
 
         state = ExportState()
         assert state.source_model_path == ""
         assert state.format == "lora"
-        assert state.gguf_quant == "q4_K_M"
+        assert state.gguf_quant == "q4_k_m"
         assert state.ollama_register is False
         assert state.ollama_name == ""
         assert state.export_state == "idle"
-        assert state.output_path == ""
         assert state.events == []
 
     def test_initial_error_fields_are_empty(self):
@@ -560,7 +625,7 @@ class TestExportStateSetters:
         from backpropagate.ui_state import ExportState
 
         state = ExportState()
-        for valid in ("q2_K", "q3_K_M", "q4_K_M", "q5_K_M", "q6_K", "q8_0"):
+        for valid in ("f16", "q8_0", "q5_k_m", "q4_k_m", "q4_0", "q2_k"):
             state.set_gguf_quant(valid)
             assert state.gguf_quant == valid
 
@@ -570,7 +635,7 @@ class TestExportStateSetters:
 
         state = ExportState()
         state.set_gguf_quant("q1_INVALID")
-        assert state.gguf_quant == "q4_K_M"  # default preserved
+        assert state.gguf_quant == "q4_k_m"  # default preserved
 
     def test_set_ollama_register_coerces_bool(self):
         """ollama_register setter coerces to bool."""
@@ -645,53 +710,38 @@ class TestExportStateSetters:
 
 
 class TestExportStateHubTokenFilePath:
-    """UI-A-001: ``set_hub_token_file_path`` validates a credential READ path.
+    """The token-file field accepts a file inside ``~/.backpropagate/``.
 
-    The HF token-file path is a path to read an *existing user-owned secret
-    file* — NOT a path the UI writes into. Pre-fix it was validated against
-    the UI OUTPUT sandbox (``~/.backpropagate/ui-outputs``) via
-    ``_validate_ui_path`` → ``safe_path(allowed_base=get_ui_output_dir())``.
-    That sandbox is mutually exclusive with the documented / placeholder
-    location ``~/.config/backpropagate/hf-token`` (``~/.config`` is on the
-    UI-output forbidden-base denylist), so the documented path could NEVER
-    be entered — the shipped ``--token-file`` UI field was unusable.
-
-    Post-fix the path is validated for the READ-a-credential intent (mirrors
-    the CLI ``_read_hub_token_file``): expanduser + resolve, require an
-    existing regular file, reject NUL bytes / directories / missing files —
-    but ALLOW standard user locations like ``~/.config/...``.
+    The page shows the file name. The resolved path stays on the backend
+    var. A file outside that folder, including ``~/.config``, is refused
+    and the error text does not contain the path.
     """
 
-    def test_documented_config_location_is_accepted(self, tmp_path, monkeypatch):
-        """A real file under ``~/.config/backpropagate/`` is ACCEPTED.
+    def test_file_inside_backpropagate_is_accepted_by_name(self, tmp_path, monkeypatch):
+        from pathlib import Path
 
-        The regression this pins: the documented placeholder path
-        (``~/.config/backpropagate/hf-token``) lives inside a UI-output
-        FORBIDDEN base, so the pre-fix sandbox validator rejected it
-        outright (``Invalid path: ...``). The fix must accept it.
-        """
         from backpropagate.ui_state import ExportState
 
-        # Point HOME at a temp dir so ~/.config resolves under tmp_path and
-        # the test never touches the operator's real ~/.config tree.
-        monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
-        token_file = tmp_path / ".config" / "backpropagate" / "hf-token"
-        token_file.parent.mkdir(parents=True, exist_ok=True)
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        token_file = home / ".backpropagate" / "hf-token"
+        token_file.parent.mkdir(parents=True)
         token_file.write_text("hf_" + "a" * 40, encoding="utf-8")
 
         state = ExportState()
         state.set_hub_token_file_path(str(token_file))
-        assert state.hub_token_file_path_error == "", (
-            "UI-A-001: the documented ~/.config/backpropagate/hf-token "
-            f"location must be accepted; got error {state.hub_token_file_path_error!r}"
-        )
-        assert state.hub_token_file_path != "", (
-            "UI-A-001: a valid existing token file must be staged"
-        )
-        # The staged value points at the same file (resolved form).
-        from pathlib import Path
-
-        assert Path(state.hub_token_file_path) == token_file.resolve()
+        assert state.hub_token_file_path_error == ""
+        assert state.hub_token_file_path == "hf-token"
+        assert state._hub_token_file_path == str(token_file.resolve())
+        config_file = home / ".config" / "backpropagate" / "hf-token"
+        config_file.parent.mkdir(parents=True)
+        config_file.write_text("hf_" + "b" * 40, encoding="utf-8")
+        state.set_hub_token_file_path(str(config_file))
+        assert state.hub_token_file_path == ""
+        assert str(config_file.resolve()) not in state.hub_token_file_path_error
 
     def test_nonexistent_path_is_rejected(self, tmp_path):
         """A path that does not exist is rejected with a clear error."""
@@ -750,36 +800,16 @@ class TestExportStateHubTokenFilePath:
 
 
 class TestExportStateEventHandlers:
-    """Exercise the Export Start event handler (CLIUI-B-001 honesty floor)."""
+    """The Export button hands a job to the shared job state (P2)."""
 
-    def test_start_export_does_not_enter_loading_and_surfaces_cli_notice(self):
-        """``start_export`` stays idle (no fake spinner) + sets ``cli_notice``.
-
-        CLIUI-B-001: mirrors ``start_training`` — no permanent loading state,
-        an operator-facing notice pointing at ``backprop export``.
-        """
+    def test_start_export_returns_a_start_job_event_and_fakes_nothing(self):
         from backpropagate.ui_state import ExportState
 
         state = ExportState()
+        spec = state.start_export()
+        assert spec.handler.fn.__name__ == "start_job"
         assert state.export_state == "idle"
-        assert state.cli_notice == ""
-        state.start_export()
-        assert state.export_state == "idle"
-        assert state.cli_notice != ""
-        assert "backprop export" in state.cli_notice
-        # CLIUI-B-009: consistent append-one-event shape with start_training.
-        assert len(state.events) == 1
-        assert state.events[0]["level"] == "info"
-        assert "export" in state.events[0]["msg"].lower()
-
-    def test_start_export_appends_does_not_overwrite_prior_events(self):
-        """Repeated clicks append rather than erase the prior log (CLIUI-B-009)."""
-        from backpropagate.ui_state import ExportState
-
-        state = ExportState()
-        state.start_export()
-        state.start_export()
-        assert len(state.events) == 2
+        assert state.events == []
 
 
 # =============================================================================
@@ -809,7 +839,8 @@ class TestDatasetStateDefaults:
         assert state.drop_empty is True
         assert state.apply_curriculum is False
         assert state.min_tokens == 0
-        assert state.max_tokens == 2048
+        # 0 = no upper limit: nothing is removed for length until asked.
+        assert state.max_tokens == 0
 
     def test_uploaded_basename_empty_when_no_upload(self):
         """``uploaded_basename`` computed var returns "" with no upload."""
@@ -887,10 +918,18 @@ class TestDatasetStateSetters:
         from backpropagate.ui_state import DatasetState
 
         state = DatasetState()
-        assert state.max_tokens == 2048
+        state.set_max_tokens(2048)
         state.set_min_tokens(5000)
         assert state.min_tokens == 5000
         assert state.max_tokens == 5000  # bumped to match
+
+    def test_set_min_tokens_leaves_no_limit_alone(self):
+        """A longest-length of 0 means "no limit" and is never bumped."""
+        from backpropagate.ui_state import DatasetState
+
+        state = DatasetState()
+        state.set_min_tokens(5000)
+        assert (state.min_tokens, state.max_tokens) == (5000, 0)
 
     def test_set_max_tokens_accepts_valid_int(self):
         """max_tokens setter accepts valid int."""
@@ -912,32 +951,19 @@ class TestDatasetStateSetters:
 
 
 class TestDatasetStateEventHandlers:
-    """Exercise the Dataset stub event handler."""
+    """The placeholder format handler is gone: the format comes from the file."""
 
-    def test_detect_format_stub_noop_without_upload(self):
-        """``detect_format_stub`` is a no-op when no file is uploaded."""
+    def test_no_placeholder_handler_remains(self):
+        from backpropagate.ui_state import DatasetState
+
+        assert not hasattr(DatasetState, "detect_format_stub")
+
+    def test_a_format_is_never_claimed_without_reading_a_file(self):
         from backpropagate.ui_state import DatasetState
 
         state = DatasetState()
-        assert state._uploaded_path == ""
-        state.detect_format_stub()
-        assert state.detected_format == ""  # unchanged
-
-    def test_detect_format_stub_sets_alpaca_when_upload_present(self):
-        """``detect_format_stub`` sets a placeholder detected_format when
-        an upload is present.
-
-        This is the stub contract — Phase 3 will replace with a real
-        per-line peek + format-detect routine. Until then, the stub must
-        keep firing the state transition so the UI's detect-result panel
-        renders.
-        """
-        from backpropagate.ui_state import DatasetState
-
-        state = DatasetState()
-        state._uploaded_path = "/tmp/some-uploaded-file.jsonl"
-        state.detect_format_stub()
-        assert state.detected_format == "alpaca"
+        state.set_format_hint("alpaca")
+        assert state.detected_format == ""  # the hint is a setting, not a finding
 
 
 # =============================================================================
@@ -1027,7 +1053,7 @@ class TestAppStateTheme:
 
     def test_radix_theme_omits_hardcoded_appearance(self):
         """RADIX_THEME must NOT lock ``appearance`` — that goes at the
-        rx.theme() call site bound to ``rx.color_mode``.
+        rx.theme() call site as ``"inherit"`` (follow the <html> colour-mode class).
 
         FRONTEND-F-001: hard-coding ``appearance="dark"`` here was the
         v1.2 bug — it overrode the per-render binding and the toggle
@@ -1038,9 +1064,9 @@ class TestAppStateTheme:
         assert "appearance" not in RADIX_THEME, (
             "RADIX_THEME contains a hard-coded 'appearance' — that strands "
             "the theme toggle button (the v1.2 FRONTEND-F-001 bug). The "
-            "appearance binding must live at the rx.theme() call site in "
-            "ui_app/app.py, where it is wired to rx.color_mode so DOM "
-            "mutation actually fires."
+            "appearance must be set at the rx.theme() call site in "
+            "ui_app/app.py (\"inherit\", so the <html> colour-mode class "
+            "written by Reflex's provider takes effect)."
         )
 
 
@@ -1538,8 +1564,8 @@ class TestRunDetailActionStringsRedactPaths:
             )
 
     def test_delete_run_not_found_error_redacts_history_dir(self, monkeypatch):
-        """delete_run's not-found branch embeds ``history_dir`` (home+user) —
-        it must be redacted before reaching ``action_error``.
+        """delete_run's not-found branch must not put the history folder
+        (home+user) into ``action_error``.
         """
         from backpropagate import checkpoints as _ck
         from backpropagate.ui_state import RunDetailState
@@ -1565,9 +1591,9 @@ class TestRunDetailActionStringsRedactPaths:
 
         assert state.action_error, "expected a not-found error message"
         self._assert_no_home_leak(state.action_error, "delete_run not-found")
-        assert "<redacted-path>" in state.action_error, (
-            "V2-a: the redacted history_dir should surface as <redacted-path>."
-        )
+        # The message no longer names the folder at all (it used to, redacted).
+        assert "<redacted-path>" not in state.action_error
+        assert "not found in the run history" in state.action_error
 
     def test_delete_run_exception_redacts_oserror_path(self, monkeypatch):
         """A raw OSError repr (``[Errno 2] … '/home/<user>/…'``) must be
@@ -1729,7 +1755,8 @@ class TestUiPathFieldsNotClientSerialized:
         assert str(_Path.home()) not in disp, (
             f"UI-A-002: checkpoint_path_display leaks the home dir: {disp!r}"
         )
-        assert "<redacted-path>" in disp
+        # Outside the UI output folder only the folder's own name is shown.
+        assert disp == "ckpt"
 
     def test_cache_dir_display_redacts_home(self):
         from pathlib import Path as _Path
@@ -1742,7 +1769,8 @@ class TestUiPathFieldsNotClientSerialized:
         assert str(_Path.home()) not in disp, (
             f"UI-A-002: cache_dir_display leaks the home dir: {disp!r}"
         )
-        assert "<redacted-path>" in disp
+        # ui-v2 P2: shown home-relative, not as a literal "<redacted-path>".
+        assert disp == "~/.cache/huggingface/hub"
 
     def test_load_run_redacts_log_lines(self, monkeypatch, tmp_path):
         """A training.log line containing an absolute home path must be
@@ -1835,28 +1863,40 @@ class TestRunsStateOutputDirOverrideReadGuard:
         )
 
     def test_load_runs_allows_benign_override(self, monkeypatch, tmp_path):
-        """A benign (non-forbidden) override still works — the guard must not
-        over-block legitimate operator dirs.
+        """An override inside the UI output folder still loads.
+
+        ``Path.home`` is pointed at the temp dir so the sandbox check does
+        not create a directory under the real home.
         """
+        from pathlib import Path as _Path
+
         from backpropagate import checkpoints as _ck
         from backpropagate.ui_state import RunsState
 
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(_Path, "home", classmethod(lambda cls: home))
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.delenv("BACKPROPAGATE_UI__OUTPUT_DIR", raising=False)
+
         class _FakeManager:
             def __init__(self, _dir):
-                pass
+                self.directory = _dir
 
             def list_runs(self, status=None, limit=50):
                 return []
 
         monkeypatch.setattr(_ck, "RunHistoryManager", _FakeManager)
 
+        inside = home / ".backpropagate" / "ui-outputs" / "custom"
+        inside.mkdir(parents=True)
         state = RunsState()
-        state.output_dir_override = str(tmp_path)
+        state.output_dir_override = str(inside)
         state.load_runs()
 
-        # No refusal error — empty list is fine (no runs on disk).
         assert state.runs == []
-        assert "credential" not in state.error.lower()
+        assert state.error == ""
 
 
 # =============================================================================
@@ -1891,6 +1931,8 @@ class TestModelsStateDeleteModelHardening:
 
         # Redirect Path.home() so cache_dir resolves under tmp_path.
         monkeypatch.setattr(_Path, "home", classmethod(lambda cls: tmp_path))
+        for _var in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME"):
+            monkeypatch.delenv(_var, raising=False)  # cache under the fake home
 
         state = ModelsState()
         state.delete_model("models--evil--link")
@@ -1925,6 +1967,8 @@ class TestModelsStateDeleteModelHardening:
         (victim / "blob").write_text("x", encoding="utf-8")
 
         monkeypatch.setattr(_Path, "home", classmethod(lambda cls: tmp_path))
+        for _var in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME"):
+            monkeypatch.delenv(_var, raising=False)  # cache under the fake home
         # Avoid the post-delete reload doing real work.
         monkeypatch.setattr(ModelsState, "load_models", lambda self: None)
 
@@ -1977,6 +2021,8 @@ class TestModelsStateDeleteModelInFlight:
         (victim / "blob").write_text("x", encoding="utf-8")
 
         monkeypatch.setattr(_Path, "home", classmethod(lambda cls: tmp_path))
+        for _var in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME"):
+            monkeypatch.delenv(_var, raising=False)  # cache under the fake home
         monkeypatch.setattr(ModelsState, "load_models", lambda self: None)
 
         state = ModelsState()
@@ -2007,6 +2053,8 @@ class TestModelsStateDeleteModelInFlight:
         (victim / "blob").write_text("x", encoding="utf-8")
 
         monkeypatch.setattr(_Path, "home", classmethod(lambda cls: tmp_path))
+        for _var in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME"):
+            monkeypatch.delenv(_var, raising=False)  # cache under the fake home
         monkeypatch.setattr(ModelsState, "load_models", lambda self: None)
 
         state = ModelsState()
@@ -2041,6 +2089,8 @@ class TestModelsStateDeleteModelInFlight:
         victim.mkdir()
 
         monkeypatch.setattr(_Path, "home", classmethod(lambda cls: tmp_path))
+        for _var in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME"):
+            monkeypatch.delenv(_var, raising=False)  # cache under the fake home
 
         def _boom(*_a, **_k):
             raise OSError("disk on fire")
@@ -2087,18 +2137,19 @@ class TestExportStateHubTokenNotClientSerialized:
             "serialized into the WS state bundle sent to the browser."
         )
 
-    def test_hub_token_held_in_backend_var(self):
-        """The secret is held in a backend-only var (``_hub_token``)."""
+    def test_hub_token_is_not_a_state_var_of_any_kind(self):
+        """The secret is in no state var: Reflex pickles backend vars to disk too."""
         from backpropagate.ui_state import ExportState
 
-        assert "_hub_token" in ExportState.backend_vars, (
-            "UI-A-001: the raw token must be held in the backend-only "
-            "var ExportState._hub_token (in backend_vars, not base_vars)."
-        )
-        assert "_hub_token" not in ExportState.base_vars, (
-            "UI-A-001: the backend token var must NOT also appear in "
-            "base_vars."
-        )
+        assert "_hub_token" not in ExportState.backend_vars
+        assert "_hub_token" not in ExportState.base_vars
+        assert not [
+            name
+            for name in (*ExportState.backend_vars, *ExportState.base_vars)
+            if "token" in name.lower() and "file" not in name and name not in (
+                "hub_token_set", "hub_token_error"
+            )
+        ]
 
     def test_no_public_state_var_holds_a_secret(self):
         """Sibling probe: NO public (client-serialized) Reflex var across
@@ -2148,7 +2199,7 @@ class TestExportStateHubTokenNotClientSerialized:
     def test_set_hub_token_writes_backend_var(self, monkeypatch):
         """The write-only setter populates the backend var, not a public one.
 
-        Post-fix, ``set_hub_token`` writes ``_hub_token`` (backend). The
+        ``set_hub_token`` writes the process-memory store. The
         public mirror that the form binds ``value=`` to (if any) must NOT
         contain the raw secret.
         """
@@ -2157,13 +2208,14 @@ class TestExportStateHubTokenNotClientSerialized:
         state = ExportState()
         state.set_hub_token("hf_" + "a" * 40)
 
-        assert state._hub_token == "hf_" + "a" * 40, (
-            "UI-A-001: set_hub_token must store the raw token in the "
-            "backend-only _hub_token var."
+        assert state._hub_token_value() == "hf_" + "a" * 40, (
+            "UI-A-001: set_hub_token must keep the raw token for the push."
         )
 
-    def test_push_to_hub_reads_and_clears_backend_token(self, monkeypatch):
+    def test_push_to_hub_reads_and_clears_backend_token(self, monkeypatch, tmp_path):
         """``push_to_hub`` reads the backend token and clears it on success."""
+        from pathlib import Path
+
         from backpropagate.ui_state import ExportState
 
         captured: dict[str, object] = {}
@@ -2177,9 +2229,17 @@ class TestExportStateHubTokenNotClientSerialized:
 
         monkeypatch.setattr(_export_mod, "push_to_hub", _fake_push, raising=False)
 
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.delenv("BACKPROPAGATE_UI__OUTPUT_DIR", raising=False)
+        adapter = home / ".backpropagate" / "ui-outputs" / "adapter"
+        adapter.mkdir(parents=True)
+
         state = ExportState()
-        state.set_source_model_path("model-out")  # sandboxed-validated path
-        state.source_model_path = "model-out"  # ensure populated regardless of validator
+        state.set_source_model_path(str(adapter))
         state.set_hub_repo_id("owner/repo")
         state.set_hub_token("hf_" + "b" * 40)
 
@@ -2189,7 +2249,7 @@ class TestExportStateHubTokenNotClientSerialized:
             "UI-A-001: push_to_hub must resolve the token from the "
             f"backend var and pass it to export.push_to_hub; got {captured!r}."
         )
-        assert state._hub_token == "", (
+        assert state._hub_token_value() == "", (
             "UI-A-001: push_to_hub must clear the backend token after a "
             "successful push so it doesn't sit in state for the WS session."
         )
@@ -2720,6 +2780,8 @@ class TestRunsStateErrorSuggestionSplit:
         dedicated ``error_suggestion`` var; ``error`` carries only the message
         (no "Try:" run-on tail).
         """
+        from pathlib import Path
+
         from backpropagate import checkpoints as _ck
         from backpropagate.exceptions import BackpropagateError
         from backpropagate.ui_state import RunsState
@@ -2735,10 +2797,18 @@ class TestRunsStateErrorSuggestionSplit:
                     suggestion="delete the index and reload",
                 )
 
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.delenv("BACKPROPAGATE_UI__OUTPUT_DIR", raising=False)
+        inside = home / ".backpropagate" / "ui-outputs"
+        inside.mkdir(parents=True)
         monkeypatch.setattr(_ck, "RunHistoryManager", _RaisingManager)
 
         state = RunsState()
-        state.output_dir_override = str(tmp_path)
+        state.output_dir_override = str(inside)
         state.load_runs()
 
         # The remedy lives on its own var, scannable as a distinct hint line.
@@ -2754,6 +2824,8 @@ class TestRunsStateErrorSuggestionSplit:
         ``error_suggestion`` empty so the callout hint collapses to a fragment
         (backward-compatible).
         """
+        from pathlib import Path
+
         from backpropagate import checkpoints as _ck
         from backpropagate.ui_state import RunsState
 
@@ -2764,10 +2836,18 @@ class TestRunsStateErrorSuggestionSplit:
             def list_runs(self, status=None, limit=50):
                 raise RuntimeError("opaque internal failure")
 
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.delenv("BACKPROPAGATE_UI__OUTPUT_DIR", raising=False)
+        inside = home / ".backpropagate" / "ui-outputs"
+        inside.mkdir(parents=True)
         monkeypatch.setattr(_ck, "RunHistoryManager", _RaisingManager)
 
         state = RunsState()
-        state.output_dir_override = str(tmp_path)
+        state.output_dir_override = str(inside)
         state.load_runs()
 
         assert state.error_suggestion == ""
@@ -2815,3 +2895,184 @@ class TestErrorSuggestionSlotsBackwardCompatible:
 
         assert state.action_error == ""
         assert state.action_error_suggestion == ""
+
+
+# =============================================================================
+# TrainState — ui-v2 P1 fix round (attach, heartbeat/ETA, stopped state)
+# =============================================================================
+
+
+class TestTrainStateAttach:
+    """attach_active_job: finalize-fast on same-session terminal, adopt a
+    live foreign run, and never double-start the poller."""
+
+    def test_attach_finalizes_a_terminal_same_session_job(self, monkeypatch):
+        """Lead fix #5: reload right after the end must not show 'active'."""
+        import backpropagate.ui_jobs as ui_jobs
+        from backpropagate.ui_state import TrainState
+
+        class _Mgr:
+            def status(self):
+                return {"status": "stopped", "output_path": "out/x", "job_id": "run_x"}
+
+        monkeypatch.setattr(ui_jobs, "get_job_manager", lambda: _Mgr())
+        state = TrainState()
+        state.job_id = "run_x"
+        state.run_state = "active"
+        result = state.attach_active_job()
+        assert state.run_state == "stopped"
+        assert state.job_output_path == "out/x"
+        assert result is None  # no poller started for a dead job
+
+    def test_attach_adopts_a_live_foreign_run(self, monkeypatch):
+        import backpropagate.ui_jobs as ui_jobs
+        from backpropagate.ui_state import TrainState
+
+        class _Mgr:
+            def status(self):
+                return {
+                    "status": "active",
+                    "job_id": "run_foreign",
+                    "phase": "training",
+                    "total_steps": 400,
+                    "step": 26,
+                }
+
+        monkeypatch.setattr(ui_jobs, "get_job_manager", lambda: _Mgr())
+        state = TrainState()
+        result = state.attach_active_job()
+        assert state.job_id == "run_foreign"
+        assert state.run_state == "active"
+        assert state.job_total_steps == 400
+        assert state.current_step == 26
+        # The reattach banner is the ONLY recovery-class banner (fix #4).
+        assert "Reattached" in state.reattach_notice
+        assert result is TrainState.poll_job
+
+    def test_attach_noop_when_nothing_running(self, monkeypatch):
+        import backpropagate.ui_jobs as ui_jobs
+        from backpropagate.ui_state import TrainState
+
+        class _Mgr:
+            def status(self):
+                return {"status": "idle"}
+
+        monkeypatch.setattr(ui_jobs, "get_job_manager", lambda: _Mgr())
+        state = TrainState()
+        assert state.attach_active_job() is None
+        assert state.job_id == "" and state.reattach_notice == ""
+
+    def test_attach_does_not_double_start_the_poller(self, monkeypatch):
+        import backpropagate.ui_jobs as ui_jobs
+        from backpropagate.ui_state import TrainState
+
+        class _Mgr:
+            def status(self):
+                return {"status": "active", "job_id": "run_x", "phase": "training"}
+
+        monkeypatch.setattr(ui_jobs, "get_job_manager", lambda: _Mgr())
+        state = TrainState()
+        state.job_id = "run_x"
+        state.run_state = "active"
+        state._poll_running = True  # a poller is already tailing
+        assert state.attach_active_job() is None
+
+
+class TestTrainStateLiveLabels:
+    """Requirement 10: heartbeat 'last step N s ago' + ETA range."""
+
+    def test_heartbeat_counts_seconds_since_last_step(self):
+        import time as _time
+
+        from backpropagate.ui_state import TrainState
+
+        state = TrainState()
+        state.run_state = "active"
+        state.job_phase = "training"
+        state._last_step_epoch = _time.time() - 3
+        state._tick_live_labels()
+        assert state.heartbeat_label.startswith("last step ")
+        assert "s ago" in state.heartbeat_label
+
+    def test_heartbeat_silent_outside_training_phase(self):
+        import time as _time
+
+        from backpropagate.ui_state import TrainState
+
+        state = TrainState()
+        state.run_state = "active"
+        state.job_phase = "loading"
+        state._last_step_epoch = _time.time() - 5
+        state._tick_live_labels()
+        assert state.heartbeat_label == ""
+
+    def test_eta_range_after_warmup(self):
+        from backpropagate.ui_state import TrainState
+
+        state = TrainState()
+        state.run_state = "active"
+        state.job_phase = "training"
+        state.job_total_steps = 100
+        state.current_step = 50
+        state._step_samples = 6
+        state._step_time_ms_ema = 1000.0  # 1 s/step → ~50 s left
+        import time as _time
+
+        state._last_step_epoch = _time.time()
+        state._tick_live_labels()
+        assert state.eta_label == "about 40 s–65 s left"
+
+    def test_eta_blank_before_warmup(self):
+        from backpropagate.ui_state import TrainState
+
+        state = TrainState()
+        state.run_state = "active"
+        state.job_phase = "training"
+        state.job_total_steps = 100
+        state.current_step = 2
+        state._step_samples = 2
+        state._step_time_ms_ema = 1000.0
+        state._tick_live_labels()
+        assert state.eta_label == ""
+
+    def test_eta_shows_after_twenty_steps_with_ten_step_logging(self):
+        """Steps are logged every 10, so step 30 of 420 has 3 samples. The
+        warm-up is ~20 steps or 5%, so the ETA must show by now (a 5-sample
+        floor hid it until step 50)."""
+        from backpropagate.ui_state import TrainState
+
+        state = TrainState()
+        state.run_state = "active"
+        state.job_phase = "training"
+        state.job_total_steps = 420
+        state.current_step = 30
+        state._step_samples = 3
+        state._step_time_ms_ema = 450.0
+        import time as _time
+
+        state._last_step_epoch = _time.time()
+        state._tick_live_labels()
+        assert state.eta_label.startswith("about ")
+
+
+def test_merge_job_history_rows_merges_jobs_tree(tmp_path):
+    """Fix #6: UI runs live under jobs/<run>/output — merged into Runs."""
+    from backpropagate.ui_state import _merge_job_history_rows
+
+    root_row = {"run_id": "cli_run", "started_at": "2026-10-01T10:00:00Z",
+                "status": "completed"}
+    job_out = tmp_path / "jobs" / "run_ui1" / "output"
+    job_out.mkdir(parents=True)
+    (job_out / "run_history.json").write_text(
+        '[{"run_id": "ui_run", "started_at": "2026-10-01T12:00:00Z", '
+        '"status": "completed"}]'
+    )
+    merged = _merge_job_history_rows([root_row], tmp_path, status=None, limit=50)
+    ids = [r["run_id"] for r in merged]
+    assert ids == ["ui_run", "cli_run"]  # started_at desc: job row first
+    # The status filter applies to the job rows (root rows arrive pre-filtered
+    # from RunHistoryManager.list_runs).
+    filtered = _merge_job_history_rows([], tmp_path, status="failed", limit=50)
+    assert filtered == []
+    filtered = _merge_job_history_rows([], tmp_path, status="completed", limit=50)
+    assert [r["run_id"] for r in filtered] == ["ui_run"]

@@ -1,6 +1,7 @@
 """Tests for export functions."""
 
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -281,7 +282,7 @@ class TestModelfile:
         either character (UNC / Windows paths) produces a well-formed
         Modelfile. We assert against the post-escape form to pin the new
         contract — a raw ``str(path)`` substring match would fail on
-        Windows where ``C:\\Users\\...`` becomes ``C:\\\\Users\\\\...``
+        Windows where ``C:\\Users\\<name>`` becomes ``C:\\\\Users\\\\<name>``
         inside the Modelfile.
         """
         from backpropagate.export import create_modelfile
@@ -655,22 +656,15 @@ class TestHelperFunctions:
             # use unsloth aren't impacted.
             sys.modules.update(cached_unsloth)
 
-        # Real-environment branch: now call without patches to verify the
-        # function returns a bool either way (this is what the prior test
-        # actually asserted; we keep it as a smoke check + the platform
-        # skips for hosts where unsloth import raises non-ImportError).
-        try:
-            result = _has_unsloth()
-            assert isinstance(result, bool)
-        except (RuntimeError, Exception) as e:
-            # May fail on Python 3.14 (torch.compile) or CI (no GPU)
-            error_msg = str(e).lower()
-            if "torch.compile" in error_msg or "3.14" in error_msg:
-                pytest.skip("Unsloth incompatible with Python 3.14")
-            elif "accelerator" in error_msg or "gpu" in error_msg:
-                pytest.skip("Unsloth requires GPU")
-            else:
-                raise
+        # Import-success branch: a stub module stands in for unsloth. Importing
+        # the real package is not hermetic: on a CUDA host it patches
+        # transformers model classes process-wide, and every later test that
+        # trains a tiny model through the plain transformers path then runs
+        # Unsloth's fused loss and fails.
+        import types
+
+        with patch.dict(sys.modules, {"unsloth": types.ModuleType("unsloth")}):
+            assert _has_unsloth() is True
 
 
 # =============================================================================
@@ -1154,6 +1148,86 @@ class TestFallbackQuantization:
              patch.object(export_mod, "_run_subprocess_interruptible", side_effect=fake_run):
             assert export_mod.register_with_ollama(sample_gguf_path, "m", quantize="q4_K_M")
         assert seen["cmd"][-2:] == ["--quantize", "q4_K_M"]
+
+    def test_converter_argv_plain_interpreter_runs_the_script(self, tmp_path):
+        from backpropagate import export as export_mod
+
+        script = tmp_path / "convert_hf_to_gguf.py"
+        assert export_mod._converter_argv(script, isolated=False) == [sys.executable, str(script)]
+
+    def test_converter_bootstrap_makes_the_script_folder_importable(self, tmp_path):
+        """Under an isolated interpreter (the Store's ._pth mode), the converter
+        must still import its sibling conversion/ package."""
+        from backpropagate import export as export_mod
+
+        llama = tmp_path / "llama.cpp"
+        (llama / "conversion").mkdir(parents=True)
+        (llama / "conversion" / "__init__.py").write_text("VALUE = 'sibling ok'\n", encoding="utf-8")
+        script = llama / "convert_hf_to_gguf.py"
+        script.write_text(
+            "import sys\nfrom conversion import VALUE\nprint(VALUE, sys.argv[1:], __name__)\n",
+            encoding="utf-8",
+        )
+        argv = export_mod._converter_argv(script, isolated=True)
+        assert argv[:2] == [sys.executable, "-c"]
+        # -I: isolated mode, which leaves the script's folder off sys.path.
+        plain = subprocess.run([sys.executable, "-I", str(script), "a"],
+                               capture_output=True, text=True, cwd=tmp_path)
+        assert plain.returncode != 0 and "conversion" in plain.stderr
+        boot = subprocess.run([argv[0], "-I", *argv[1:], "a", "--b"],
+                              capture_output=True, text=True, cwd=tmp_path)
+        assert boot.returncode == 0, boot.stderr
+        assert boot.stdout.strip() == "sibling ok ['a', '--b'] __main__"
+
+    @pytest.mark.parametrize("refusal", [
+        # Ollama 0.35.1, verbatim (2026-10-04).
+        "Error: create-time quantization is only supported for safetensors "
+        "imports; quantize GGUF models before importing",
+        'Error: unsupported --quantize "q4_K_M": supported types are int4, '
+        "int8, nvfp4, mxfp4, mxfp8",
+    ])
+    def test_register_falls_back_when_ollama_will_not_quantize_gguf(
+        self, sample_gguf_path, refusal
+    ):
+        """Ollama 0.35+ quantizes no GGUF: register the f16 file and say why."""
+        from backpropagate import export as export_mod
+
+        cmds: list = []
+
+        def fake_run(cmd, **kwargs):
+            cmds.append(cmd)
+            if "--quantize" in cmd:
+                raise subprocess.CalledProcessError(1, cmd, output="", stderr=refusal)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        notes: list[str] = []
+        with patch.object(export_mod.shutil, "which", return_value="/usr/bin/ollama"), \
+             patch.object(export_mod, "_run_subprocess_interruptible", side_effect=fake_run):
+            assert export_mod.register_with_ollama(
+                sample_gguf_path, "m", quantize="q4_K_M", on_fallback=notes.append
+            )
+        assert len(cmds) == 2
+        assert "--quantize" not in cmds[1]
+        assert cmds[1][:3] == ["ollama", "create", "m"]
+        assert len(notes) == 1
+        assert "q4_K_M" in notes[0] and "llama-quantize" in notes[0]
+
+    def test_register_other_quantize_failures_still_raise(self, sample_gguf_path):
+        """Only Ollama's GGUF-quantize refusal is retried; other errors surface."""
+        from backpropagate import export as export_mod
+        from backpropagate.exceptions import OllamaRegistrationError
+
+        def fake_run(cmd, **kwargs):
+            raise subprocess.CalledProcessError(1, cmd, output="", stderr="Error: connection refused")
+
+        notes: list[str] = []
+        with patch.object(export_mod.shutil, "which", return_value="/usr/bin/ollama"), \
+             patch.object(export_mod, "_run_subprocess_interruptible", side_effect=fake_run), \
+             pytest.raises(OllamaRegistrationError, match="connection refused"):
+            export_mod.register_with_ollama(
+                sample_gguf_path, "m", quantize="q4_K_M", on_fallback=notes.append
+            )
+        assert notes == []
 
 
 class TestUnslothGgufGate:
@@ -2279,27 +2353,37 @@ class TestStageCListOllamaWarns:
 class TestStageCHfTokenCap:
     """DATA-B-007: cached HF token read is size-capped + single-line."""
 
-    def test_oversized_token_file_is_capped(self, temp_dir, monkeypatch):
+    @pytest.fixture(autouse=True)
+    def _hermetic_hf_env(self, temp_dir, monkeypatch):
+        # A dev machine can carry a real token in HF_TOKEN / HUGGING_FACE_HUB_TOKEN
+        # or in its HF cache; env tokens win over the cache file, so without this
+        # the test reads the real one. Clear every source and point home + HF_HOME
+        # at the temp dir.
+        for var in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_TOKEN_PATH"):
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("HF_HOME", str(Path(temp_dir) / "hf_home"))
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path(temp_dir)))
+
+    def test_oversized_token_file_is_capped(self, temp_dir):
         from backpropagate import export
 
-        home = Path(temp_dir)
-        cache = home / ".cache" / "huggingface"
+        cache = Path(temp_dir) / ".cache" / "huggingface"
         cache.mkdir(parents=True)
         # First line is a valid-looking token; then a huge junk tail.
-        (cache / "token").write_text("hf_realtoken\n" + ("X" * 1_000_000), encoding="utf-8")
-        monkeypatch.setattr(export.Path, "home", staticmethod(lambda: home))
+        (cache / "token").write_text("hf_fixturetoken\n" + ("X" * 1_000_000), encoding="utf-8")
 
         token = export._resolve_hf_token(None)
-        assert token == "hf_realtoken"  # only the first line, capped read
+        # Compare into a bool so pytest cannot render the value: if isolation
+        # ever breaks, a real token must not land in the assertion diff.
+        is_fixture_line = token == "hf_fixturetoken"
+        assert is_fixture_line, "resolved token is not the fixture's first line"
 
-    def test_no_token_file_returns_none(self, temp_dir, monkeypatch):
+    def test_no_token_file_returns_none(self):
         from backpropagate import export
 
-        monkeypatch.setattr(export.Path, "home", staticmethod(lambda: Path(temp_dir)))
         # No env token, no cache file.
-        monkeypatch.delenv("HF_TOKEN", raising=False)
-        monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
-        assert export._resolve_hf_token(None) is None
+        resolved_none = export._resolve_hf_token(None) is None
+        assert resolved_none, "a token was resolved with no source set"
 
 
 class TestStageCExportProgressLogged:

@@ -143,7 +143,7 @@ ERROR_CODES: dict[str, dict[str, str]] = {
     },
     "INPUT_AUTH_REQUIRED": {
         "description": "An operation required --auth credentials but they were not supplied.",
-        "default_hint": "Pass --auth user:pass on the CLI, or set BACKPROPAGATE_UI_AUTH=user:pass in the environment. See handbook/security.md for the full auth contract.",
+        "default_hint": "Pass --auth user:pass on the CLI, or --auth-file <path> to keep the password out of shell history. See handbook/security.md for the full auth contract.",
         "retryable": "no",
     },
     "INPUT_AUTH_INVALID_SHAPE": {
@@ -283,6 +283,20 @@ ERROR_CODES: dict[str, dict[str, str]] = {
     # load, held-out forward pass, or generation crashed. Surfaced via the
     # cli.py catch-all exit-code mapper (model/OOM/Hub buckets) the same way
     # training failures are.
+    "RUNTIME_VRAM_CALIBRATION_FAILED": {
+        "description": (
+            "`backprop estimate-vram --calibrate` could not measure the model "
+            "on this GPU: no CUDA GPU, too little free VRAM for even the "
+            "smallest probe, the model failed to load, or too few probes "
+            "fitted in memory to fit a result. Nothing is stored."
+        ),
+        "default_hint": (
+            "Close other GPU programs and retry, or measure a smaller model. "
+            "Estimates fall back to the built-in formula until a measurement "
+            "exists."
+        ),
+        "retryable": "yes",
+    },
     "RUNTIME_EVAL_FAILED": {
         "description": (
             "`backprop eval` failed to complete the evaluation — the model "
@@ -324,6 +338,18 @@ ERROR_CODES: dict[str, dict[str, str]] = {
             "or stop the process using it (`lsof -i :<port>` on macOS/Linux, "
             "`netstat -ano | findstr <port>` on Windows). The UI needs the "
             "chosen port AND port+1 (backend) free."
+        ),
+        "retryable": "no",
+    },
+    "RUNTIME_UI_WORKDIR_UNAVAILABLE": {
+        "description": (
+            "The per-user UI working folder could not be created, and the "
+            "installed package folder is not writable, so the UI stopped "
+            "instead of trying to write there."
+        ),
+        "default_hint": (
+            "Set BACKPROPAGATE_UI_WORKDIR to a directory your account can "
+            "create. The message names the folder that could not be created."
         ),
         "retryable": "no",
     },
@@ -1086,19 +1112,24 @@ class TrustRemoteCodeRequiredError(ModelLoadError):
     def __init__(self, model_name: str):
         import os
 
+        from .config import is_store_edition
+
         where = (
             f"the files in {os.path.abspath(model_name)}"
             if os.path.isdir(model_name)
             else f"https://huggingface.co/{model_name}"
         )
-        super().__init__(
-            model_name,
-            (
-                "loading it would execute Python code from the model "
-                "repository (custom modeling code), and trust_remote_code is "
-                "off (the default)"
-            ),
-            suggestion=(
+        if is_store_edition():
+            # Do not name the opt-in variable. This edition cannot honour it,
+            # and the hint must not send a reviewer looking for a switch.
+            suggestion = (
+                "This edition does not run code that ships inside a model "
+                "repository. Install backpropagate with pip "
+                "(`pip install backpropagate`) to use a model that needs "
+                "that code, or pick a model transformers supports natively."
+            )
+        else:
+            suggestion = (
                 f"Read the code first ({where}). To opt in, set "
                 "BACKPROPAGATE_MODEL__TRUST_REMOTE_CODE=true in the "
                 "environment (this also applies to the CLI, e.g. "
@@ -1107,7 +1138,15 @@ class TrustRemoteCodeRequiredError(ModelLoadError):
                 "settings.model.trust_remote_code = True` before creating the "
                 "Trainer. Otherwise pick a model transformers supports "
                 "natively."
+            )
+        super().__init__(
+            model_name,
+            (
+                "loading it would execute Python code from the model "
+                "repository (custom modeling code), and trust_remote_code is "
+                "off (the default)"
             ),
+            suggestion=suggestion,
         )
 
 

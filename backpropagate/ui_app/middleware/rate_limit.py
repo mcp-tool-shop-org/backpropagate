@@ -1,19 +1,33 @@
 """Rate-limit ASGI middleware — V1_3_BRIEF P0 item 6.
 
-Per-IP sliding-window rate limit. Wired BEFORE ``basic_auth_transformer`` in
-the ASGI chain so brute-force attempts can't exhaust the HMAC budget — the
-429 fires before any auth work begins.
+Per-IP sliding-window limit on FAILED auth attempts. Wired BEFORE
+``basic_auth_transformer`` in the ASGI chain so an IP that is already over the
+limit is refused (429) before any auth work begins — no scrypt / HMAC budget
+spent on it.
 
-Defaults (per remote IP):
+What counts (since 1.8.2): responses the auth layer REJECTS — HTTP 401, 403
+and 421, and WebSocket closes 4401 / 4403 / 4404 sent before accept. Traffic
+from an authenticated browser never counts, and accepted ``/_event`` frames
+are not counted. Until 1.8.1 every request counted, and once ``backprop ui``
+served the compiled frontend on its single port (1.8.1) a page load's dozens
+of asset GETs tripped the cap within one or two reloads, which rendered the
+UI with broken icons.
 
-- HTTP requests: 100 req/min
-- WebSocket upgrades: 10 upgrades/min  (lower because each accepted WS holds
-  a backend connection until cookie expires; cheap to flood without a cap)
+A separate counter caps ``POST /_upload``. That counter includes the post
+itself, not only rejections, so a client cannot stream unbounded uploads
+under the rejection cap. It does not apply to other paths.
+
+Defaults (per remote IP, rolling 60 s):
+
+- HTTP rejections: 100 / min
+- WebSocket rejections: 10 / min
+- Upload posts: 30 / min
 
 Override via env vars:
 
-- ``BACKPROPAGATE_UI_RATE_LIMIT_HTTP_PER_MIN``  — integer; 0 disables
-- ``BACKPROPAGATE_UI_RATE_LIMIT_WS_PER_MIN``    — integer; 0 disables
+- ``BACKPROPAGATE_UI_RATE_LIMIT_HTTP_PER_MIN``    — integer; 0 disables
+- ``BACKPROPAGATE_UI_RATE_LIMIT_WS_PER_MIN``      — integer; 0 disables
+- ``BACKPROPAGATE_UI_RATE_LIMIT_UPLOAD_PER_MIN``  — integer; 0 disables
 
 Implementation: stdlib-only sliding window over ``collections.deque`` of
 event timestamps per IP. Old entries are pruned lazily on each check so the
@@ -53,15 +67,23 @@ logger = logging.getLogger(__name__)
 # they're already older than the window).
 _DEFAULT_HTTP_PER_MIN = 100
 _DEFAULT_WS_PER_MIN = 10
+_DEFAULT_UPLOAD_PER_MIN = 30
 _WINDOW_SECONDS = 60.0
 
 _HTTP_ENV = "BACKPROPAGATE_UI_RATE_LIMIT_HTTP_PER_MIN"
 _WS_ENV = "BACKPROPAGATE_UI_RATE_LIMIT_WS_PER_MIN"
+_UPLOAD_ENV = "BACKPROPAGATE_UI_RATE_LIMIT_UPLOAD_PER_MIN"
 
 # The WS close code for rate-limit rejections. RFC 6455 reserves 4000-4999
 # for application use; 4429 reads as "HTTP 429 equivalent over WS" and is
 # unused by Reflex and by ``ui_app/auth.py``'s 4401/4403/4404 codes.
 _WS_CLOSE_CODE_RATE_LIMIT = 4429
+
+# Rejections that count toward the limit: the auth layer's refusals
+# (``ui_app/auth.py``): 401 bad/missing credentials, 403 forbidden origin,
+# 421 foreign Host header, and the matching pre-accept WebSocket closes.
+_COUNTED_HTTP_STATUSES = frozenset({401, 403, 421})
+_COUNTED_WS_CLOSE_CODES = frozenset({4401, 4403, 4404})
 
 
 def _resolve_cap(env_var: str, default: int, env: dict[str, str]) -> int:
@@ -130,6 +152,28 @@ class _SlidingWindow:
                 q.popleft()
             return len(q) > cap
 
+    def is_over(self, ip: str, now: float, cap: int) -> bool:
+        """True if the IP already has ``cap`` or more events in the window.
+
+        Read-only apart from pruning expired entries: used as the cheap
+        pre-check that refuses a request BEFORE auth work starts. ``cap=0``
+        and an empty IP never block (same contract as ``record_and_check``).
+        """
+        if cap <= 0 or not ip:
+            return False
+        cutoff = now - _WINDOW_SECONDS
+        with self._lock:
+            q = self._events.get(ip)
+            if not q:
+                return False
+            while q and q[0] < cutoff:
+                q.popleft()
+            return len(q) >= cap
+
+    def record(self, ip: str, now: float, cap: int) -> None:
+        """Count one event (a rejected auth attempt) for ``ip``."""
+        self.record_and_check(ip, now, cap)
+
     def prune_idle_ips(self, now: float) -> None:
         """Drop IPs with no events inside the window.
 
@@ -149,6 +193,7 @@ class _SlidingWindow:
 # production they live for the lifetime of the Reflex worker process.
 _HTTP_WINDOW = _SlidingWindow()
 _WS_WINDOW = _SlidingWindow()
+_UPLOAD_WINDOW = _SlidingWindow()
 
 # Counter used to throttle the prune-idle-ips sweep (every 100 events).
 _PRUNE_INTERVAL = 100
@@ -165,6 +210,7 @@ def _maybe_prune(now: float) -> None:
     if should_prune:
         _HTTP_WINDOW.prune_idle_ips(now)
         _WS_WINDOW.prune_idle_ips(now)
+        _UPLOAD_WINDOW.prune_idle_ips(now)
 
 
 def _client_addr(scope: dict) -> str:
@@ -202,8 +248,33 @@ def _build_429_response() -> tuple[bytes, list[tuple[bytes, bytes]]]:
         (b"content-length", str(len(body)).encode("ascii")),
         (b"retry-after", str(int(_WINDOW_SECONDS)).encode("ascii")),
         (b"cache-control", b"no-store"),
+        *_rejection_security_headers(),
     ]
     return body, headers
+
+
+def _rejection_security_headers() -> list[tuple[bytes, bytes]]:
+    """nosniff and frame headers for a 429 this middleware sends itself.
+
+    The security-headers wrap sits inside auth, so a 429 returned here never
+    reaches it. Reuse the shared set, and stamp the two required headers
+    when that set is empty or the import fails.
+    """
+    pairs: list[tuple[bytes, bytes]] = []
+    try:
+        from backpropagate.ui_app.auth import _hardened_header_pairs
+
+        pairs = list(_hardened_header_pairs())
+    except Exception as exc:  # noqa: BLE001 — a 429 must still answer
+        logger.debug(
+            "rate_limit: security headers unavailable: %s", type(exc).__name__,
+        )
+    present = {name.lower() for name, _ in pairs}
+    if b"x-content-type-options" not in present:
+        pairs.append((b"x-content-type-options", b"nosniff"))
+    if b"x-frame-options" not in present:
+        pairs.append((b"x-frame-options", b"SAMEORIGIN"))
+    return pairs
 
 
 def rate_limit_middleware(asgi_app: Callable) -> Callable:
@@ -234,9 +305,10 @@ def rate_limit_middleware(asgi_app: Callable) -> Callable:
         env = dict(os.environ)
         http_cap = _resolve_cap(_HTTP_ENV, _DEFAULT_HTTP_PER_MIN, env)
         ws_cap = _resolve_cap(_WS_ENV, _DEFAULT_WS_PER_MIN, env)
+        upload_cap = _resolve_cap(_UPLOAD_ENV, _DEFAULT_UPLOAD_PER_MIN, env)
 
-        # Both caps disabled? Skip entirely.
-        if http_cap == 0 and ws_cap == 0:
+        # Every cap disabled? Skip entirely.
+        if http_cap == 0 and ws_cap == 0 and upload_cap == 0:
             await asgi_app(scope, receive, send)
             return
 
@@ -251,8 +323,24 @@ def rate_limit_middleware(asgi_app: Callable) -> Callable:
         now = time.monotonic()
 
         if scope_type == "http":
-            over = _HTTP_WINDOW.record_and_check(ip, now, http_cap)
-            if over:
+            method = (scope.get("method") or "GET").upper()
+            if method == "POST" and path == "/_upload":
+                if _UPLOAD_WINDOW.record_and_check(ip, now, upload_cap):
+                    logger.warning(
+                        "rate_limit: upload cap exceeded for %s (cap=%d/min)",
+                        ip or "<unknown>", upload_cap,
+                    )
+                    body, h429 = _build_429_response()
+                    await send({
+                        "type": "http.response.start",
+                        "status": int(HTTPStatus.TOO_MANY_REQUESTS),
+                        "headers": h429,
+                    })
+                    await send({"type": "http.response.body", "body": body})
+                    _maybe_prune(now)
+                    return
+
+            if _HTTP_WINDOW.is_over(ip, now, http_cap):
                 logger.warning(
                     "rate_limit: HTTP cap exceeded for %s (cap=%d/min, path=%s)",
                     ip or "<unknown>", http_cap, path,
@@ -266,9 +354,21 @@ def rate_limit_middleware(asgi_app: Callable) -> Callable:
                 await send({"type": "http.response.body", "body": body})
                 _maybe_prune(now)
                 return
+
+            async def counting_send(message: dict) -> None:
+                # Count the request only if the auth layer rejected it.
+                if (
+                    message.get("type") == "http.response.start"
+                    and int(message.get("status", 0)) in _COUNTED_HTTP_STATUSES
+                ):
+                    _HTTP_WINDOW.record(ip, time.monotonic(), http_cap)
+                await send(message)
+
+            _maybe_prune(now)
+            await asgi_app(scope, receive, counting_send)
+            return
         elif scope_type == "websocket":
-            over = _WS_WINDOW.record_and_check(ip, now, ws_cap)
-            if over:
+            if _WS_WINDOW.is_over(ip, now, ws_cap):
                 logger.warning(
                     "rate_limit: WS cap exceeded for %s (cap=%d/min, path=%s)",
                     ip or "<unknown>", ws_cap, path,
@@ -285,6 +385,24 @@ def rate_limit_middleware(asgi_app: Callable) -> Callable:
                 _maybe_prune(now)
                 return
 
+            async def counting_ws_send(message: dict) -> None:
+                # Count the upgrade only if the auth layer rejected it: a
+                # pre-accept close with an auth code, or an HTTP-style denial.
+                kind = message.get("type")
+                if (
+                    kind == "websocket.close"
+                    and int(message.get("code", 0)) in _COUNTED_WS_CLOSE_CODES
+                ) or (
+                    kind == "websocket.http.response.start"
+                    and int(message.get("status", 0)) in _COUNTED_HTTP_STATUSES
+                ):
+                    _WS_WINDOW.record(ip, time.monotonic(), ws_cap)
+                await send(message)
+
+            _maybe_prune(now)
+            await asgi_app(scope, receive, counting_ws_send)
+            return
+
         _maybe_prune(now)
         await asgi_app(scope, receive, send)
 
@@ -300,9 +418,10 @@ def _reset_for_tests() -> None:
     global _event_count
     with _event_count_lock:
         _event_count = 0
-    with _HTTP_WINDOW._lock, _WS_WINDOW._lock:
+    with _HTTP_WINDOW._lock, _WS_WINDOW._lock, _UPLOAD_WINDOW._lock:
         _HTTP_WINDOW._events.clear()
         _WS_WINDOW._events.clear()
+        _UPLOAD_WINDOW._events.clear()
 
 
 __all__ = [

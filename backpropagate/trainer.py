@@ -49,6 +49,7 @@ from .config import settings
 from .datasets import DatasetLoader
 from .exceptions import (
     BackpropagateError,
+    ConfigurationError,
     DatasetError,
     DatasetNotFoundError,
     DatasetParseError,
@@ -1046,6 +1047,13 @@ def _estimate_param_count_billions(model_id: str) -> float | None:
     #    prevents that collision).
     pattern = re.compile(r"(\d+(?:\.\d+)?)\s*[Bb](?:[^a-zA-Z]|$)")
     matches = pattern.findall(model_id)
+    if not matches:
+        # Sub-billion ids name their size in millions ("SmolLM2-135M",
+        # "SmolLM2-360M-Instruct"): 135M -> 0.135B.
+        millions = re.findall(r"(\d+(?:\.\d+)?)\s*[Mm](?:[^a-zA-Z]|$)", model_id)
+        sizes = [float(m) / 1000.0 for m in millions if 10.0 <= float(m) < 1000.0]
+        if sizes:
+            return max(sizes)
     if matches:
         try:
             # Pick the largest match — handles "phi-4-mini-3.8b" by
@@ -1063,6 +1071,95 @@ def _estimate_param_count_billions(model_id: str) -> float | None:
             pass
 
     return None
+
+
+#: (max params in billions, hidden, layers, heads): typical decoder shapes
+#: per size class, used by :func:`estimate_vram` when the model's own
+#: config.json is not on disk. The 7B row is the estimator's historical
+#: default (4096 / 32 / 32).
+_SHAPE_BY_SIZE: tuple[tuple[float, int, int, int], ...] = (
+    (0.25, 576, 30, 9),
+    (0.6, 960, 32, 15),
+    (1.5, 2048, 16, 32),
+    (4.5, 3072, 28, 24),
+    (9.5, 4096, 32, 32),
+    (16.0, 5120, 48, 40),
+    (40.0, 5120, 64, 40),
+    (float("inf"), 8192, 80, 64),
+)
+
+
+def _cached_model_config(model: str) -> dict[str, Any] | None:
+    """The model's config.json from a local folder or the Hugging Face cache.
+
+    Never touches the network (``try_to_load_from_cache`` only reads the
+    cache), so the estimate stays instant and offline-safe.
+    """
+    import json as _json
+
+    path: Path | None = None
+    try:
+        local = Path(model).expanduser()
+        if local.is_dir() and (local / "config.json").is_file():
+            path = local / "config.json"
+    except (OSError, ValueError):
+        path = None
+    if path is None and "/" in model and not Path(model).is_absolute():
+        try:
+            from huggingface_hub import try_to_load_from_cache
+
+            hit = try_to_load_from_cache(model, "config.json")
+            if isinstance(hit, str):
+                path = Path(hit)
+        except Exception:  # noqa: BLE001 — hub missing or odd id: no config
+            path = None
+    if path is None:
+        return None
+    try:
+        cfg = _json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    cfg = cfg.get("text_config", cfg) if isinstance(cfg, dict) else None
+    return cfg if isinstance(cfg, dict) else None
+
+
+def _params_from_config(cfg: dict[str, Any]) -> float | None:
+    """Parameter count (billions) of a decoder from its config.json."""
+    try:
+        h = int(cfg["hidden_size"])
+        layers = int(cfg["num_hidden_layers"])
+        heads = int(cfg.get("num_attention_heads") or 1)
+        kv = int(cfg.get("num_key_value_heads") or heads)
+        inter = int(cfg.get("intermediate_size") or 4 * h)
+        vocab = int(cfg.get("vocab_size") or 0)
+    except (KeyError, TypeError, ValueError):
+        return None
+    head_dim = h // max(1, heads)
+    attn = h * h * 2 + 2 * h * kv * head_dim
+    mlp = 3 * h * inter
+    embed = vocab * h * (1 if cfg.get("tie_word_embeddings") else 2)
+    return (layers * (attn + mlp) + embed) / 1e9
+
+
+def _varlen_attention_installed() -> bool:
+    """True when flash-attention, or a usable xFormers, is installed.
+
+    Mirrors what training will find: flash-attn has no Windows build, and the
+    trainer disables xFormers where ``settings.windows.xformers_disabled``
+    applies (RTX 40/50 on Windows).
+    """
+    import importlib.util
+
+    try:
+        if importlib.util.find_spec("flash_attn") is not None:
+            return True
+        if os.environ.get("XFORMERS_DISABLED", "").strip() in {"1", "true", "True"}:
+            return False
+        if os.name == "nt" and getattr(settings.windows, "xformers_disabled", False):
+            return False
+        return importlib.util.find_spec("xformers") is not None
+    except Exception:  # noqa: BLE001 - detection only
+        return False
 
 
 def _enforce_full_ft_param_ceiling(
@@ -1213,6 +1310,9 @@ class VRAMEstimate:
     # the GPU-resident working set + activations.
     host_ram_gb: float = 0.0
     notes: list[str] = field(default_factory=list)
+    # "measured": from a calibration run on this GPU for this model
+    # (backpropagate.vram_calibration); "estimate": the shipped formula.
+    source: str = "estimate"
 
     def fits_on_card(self, vram_gb: float) -> bool:
         """Will this config fit on a card with ``vram_gb`` total VRAM?"""
@@ -1249,20 +1349,53 @@ def estimate_vram(
     max_seq_length: int = 2048,
     bytes_per_param: int = 2,  # bf16 / fp16 default; 4 for fp32, 1 for int8, 0.5 for nf4
     quantize_base: bool = True,  # nf4 base + bf16 adapter (the trainer default)
-    hidden_dim: int = 4096,  # 7B-class default; operator can override
-    num_layers: int = 32,  # 7B-class default; operator can override
-    num_heads: int = 32,  # 7B-class default
-    overhead_fraction: float = 0.15,
+    hidden_dim: int | None = None,  # None: the model's config, else its size class
+    num_layers: int | None = None,
+    num_heads: int | None = None,
+    overhead_fraction: float = 0.08,  # allocator slack over the peak (measured ~6%)
     param_count_billions: float | None = None,
     offload: bool = False,
-    vocab_size: int = 152064,  # offload VRAM model only; Qwen2.5-class default
+    vocab_size: int | None = None,  # None: the model's config, else 152064
+    gradient_checkpointing: bool = True,  # the trainer default in both modes
+    target_modules: str | list[str] | None = None,  # None: all-linear (the default)
+    use_calibration: bool = True,  # prefer a measurement made on this GPU
+    method: str = "sft",  # a measurement describes SFT only
 ) -> VRAMEstimate:
     """v1.4 BACKEND-F-002: pre-flight VRAM estimator.
 
     Returns a structured estimate before ``.train()`` so an operator can
-    ask "will this config OOM?" instead of finding out at first OOM. The
-    math is back-of-envelope (15% overhead margin); accuracy is within
-    ~10-20% of empirical peak for well-known training configs.
+    ask "will this config OOM?" instead of finding out at first OOM.
+
+    The cost model is fitted to measured peaks (RTX 5090, torch 2.10,
+    transformers 5.5, unsloth 2026.5; 24 LoRA probes over six models from
+    135M to 7B, batch 1-8, 1024-4096 token rows, rank 16 and 256, 2026-10-02).
+    It never read below PyTorch's measured peak on those probes: 3-19% above
+    it on Llama 3.2 1B and 3B and Qwen2.5 7B, and 50-76% above it on SmolLM2
+    135M, SmolLM3 3B and Qwen2.5 3B, where Unsloth's compiled loss needs about
+    half the logits memory. ``backprop estimate-vram --calibrate`` measures
+    the model in hand.
+
+    * weights: 2 bytes/param in 16-bit; in 4-bit the embeddings stay 16-bit
+      and the rest costs ~0.7 bytes/param (Unsloth's dynamic 4-bit keeps some
+      layers in 16-bit);
+    * LoRA adapter: 4 bytes per trainable param, plus ~8.4 bytes per trainable
+      param while training (gradients, optimizer state, adapter activations);
+    * a floor every run pays: one transient fp32 copy of the embedding table
+      (``4 * vocab * hidden`` bytes);
+    * per token in the batch (rows x row length): the loss's fp32 logits,
+      ``4 * vocab`` bytes, plus ``30 * hidden`` bytes of activations. Memory
+      is linear in the row length: attention runs through a memory-efficient
+      kernel (see :func:`_prefer_efficient_sdpa`) and keeps no
+      ``seq x seq`` scores. Without gradient checkpointing every layer's
+      activations are kept as well: ``layers * (20 * hidden + 6 *
+      intermediate)`` bytes per token (three models);
+    * full fine-tuning: 2 bytes/param of weights plus ~5.3 bytes/param for
+      gradients and the paged 8-bit optimizer, counted system-wide (PyTorch's
+      counters miss the optimizer's managed memory and read ~40% lower), and
+      the logits + activations per row. Fitted on two runs; treat as a guide.
+
+    A different GPU, driver or attention backend shifts these numbers; they
+    are an estimate, not a measurement.
 
     Args:
         model: Model identifier — preset name or HF id. Used to estimate
@@ -1280,9 +1413,26 @@ def estimate_vram(
             ``load_in_4bit=True``), the base model is in nf4 (0.5 bytes
             per param) and the LoRA adapter is in bf16 (2 bytes per
             param). When False, the base model uses ``bytes_per_param``.
-        hidden_dim: Model hidden dim (default 4096 — 7B-class).
-        num_layers: Model num_layers (default 32 — 7B-class).
-        num_heads: Model num_heads (default 32 — 7B-class).
+        hidden_dim / num_layers / num_heads / vocab_size: Model shape. When
+            None they come from the model's own config.json if it is on disk
+            (a local folder or the Hugging Face cache; never downloaded),
+            otherwise from the typical shape of its size class
+            (``_SHAPE_BY_SIZE``; 7B-class = 4096 / 32 / 32).
+        gradient_checkpointing: True (the trainer default, LoRA and full)
+            keeps one layer's attention at a time; False
+            (``--no-gradient-checkpointing``, LoRA only) keeps every layer's.
+        target_modules: LoRA targets, ``"all-linear"`` (default) or a list /
+            comma-separated names; sizes the adapter.
+        use_calibration: when True (default) and this model was measured on
+            this GPU (``backprop estimate-vram <model> --calibrate``), the
+            result comes from that measurement and ``source`` is
+            ``"measured"``. Not used with ``offload``, with gradient
+            checkpointing off, for a ``method`` other than SFT, or for rows
+            more than twice as long as the measurement probed.
+        method: the training method. The preference methods (``orpo``,
+            ``simpo``, ``kto``) process two sequences per example, which
+            neither the formula nor a measurement models; the estimate then
+            says so and never reads "measured".
         overhead_fraction: Fragmentation + framework overhead (default 15%).
         param_count_billions: Optional explicit parameter count. When
             None, estimated via :func:`_estimate_param_count_billions`.
@@ -1292,6 +1442,22 @@ def estimate_vram(
     """
     notes: list[str] = []
 
+    if mode == "full" and quantize_base:
+        # Full fine-tuning never loads a 4-bit base (the trainer trains every
+        # weight in 16-bit), so pricing it as nf4 understated the weights 4x.
+        quantize_base = False
+        notes.append("mode='full' trains a 16-bit base (no nf4)")
+
+    cfg = (
+        _cached_model_config(model)
+        if None in (hidden_dim, num_layers, num_heads, vocab_size, param_count_billions)
+        else None
+    )
+    if param_count_billions is None and cfg is not None:
+        # The model's own shape beats the size in its name ("7B" is 7.62B).
+        param_count_billions = _params_from_config(cfg)
+        if param_count_billions is not None:
+            notes.append(f"param count {param_count_billions:.2f}B from the model's config.json")
     if param_count_billions is None:
         param_count_billions = _estimate_param_count_billions(model)
     if param_count_billions is None:
@@ -1303,86 +1469,99 @@ def estimate_vram(
             f"from model={model!r}; assumed 7.0B (v1.3 canonical 16GB target)."
         )
 
+    if cfg is not None and all(k in cfg for k in ("hidden_size", "num_hidden_layers")):
+        hidden_dim = hidden_dim or int(cfg["hidden_size"])
+        num_layers = num_layers or int(cfg["num_hidden_layers"])
+        num_heads = num_heads or int(cfg.get("num_attention_heads") or 32)
+        vocab_size = vocab_size or int(cfg.get("vocab_size") or 152064)
+        notes.append("shape from the model's config.json")
+    elif None in (hidden_dim, num_layers, num_heads):
+        _limit, s_h, s_l, s_n = next(
+            row for row in _SHAPE_BY_SIZE if param_count_billions <= row[0]
+        )
+        hidden_dim, num_layers, num_heads = hidden_dim or s_h, num_layers or s_l, num_heads or s_n
+    # Every shape value is resolved by now; the fallbacks only narrow types.
+    hidden_dim = int(hidden_dim or 4096)
+    num_layers = int(num_layers or 32)
+    num_heads = int(num_heads or 32)
+    vocab_size = int(vocab_size or 152064)
+
     params = param_count_billions * 1e9
     bytes_to_gb = 1.0 / (1024 ** 3)
+    seq = int(max_seq_length)
+    tied = bool(cfg.get("tie_word_embeddings", True)) if cfg is not None else True
+    embed_params = min(params, float(vocab_size) * hidden_dim * (1 if tied else 2))
+    kv_heads = int((cfg or {}).get("num_key_value_heads") or max(1, num_heads // 4))
+    inter_dim = int((cfg or {}).get("intermediate_size") or 4 * hidden_dim)
+    kv_dim = hidden_dim * kv_heads // max(1, num_heads)
 
-    # 1. Model weights. nf4 base when quantize_base=True (the trainer
-    #    default with load_in_4bit=True); otherwise use bytes_per_param.
+    # 1. Model weights.
     if quantize_base:
-        # nf4: 0.5 bytes per param. The LoRA adapter (if mode='lora')
-        # still lives in bf16 — that's the lora_adapter_gb line.
-        model_weights_gb = (params * 0.5) * bytes_to_gb
-        notes.append("base model quantized to nf4 (0.5 bytes/param)")
+        # 4-bit: embeddings (and an untied head) stay 16-bit; the rest costs
+        # ~0.7 bytes/param measured (bitsandbytes nf4 is 0.5, and Unsloth's
+        # dynamic 4-bit builds keep a share of the layers in 16-bit).
+        model_weights_gb = (embed_params * 2 + (params - embed_params) * 0.7) * bytes_to_gb
+        notes.append("4-bit base: embeddings 16-bit, the rest ~0.7 bytes/param")
     else:
         model_weights_gb = (params * bytes_per_param) * bytes_to_gb
 
-    # 2. LoRA adapter. Per-layer cost = rank * (in_dim + out_dim) * 2 (A + B).
-    #    Modern PEFT applies LoRA to ~7 modules per layer (q, k, v, o, gate,
-    #    up, down for Llama/Qwen-style architectures). Approximate with a
-    #    7-module-per-layer constant.
+    # 2. LoRA adapter (fp32) and 3. what training adds per trainable param.
     if mode == "lora":
-        lora_modules_per_layer = 7
-        lora_adapter_gb = (
-            lora_r
-            * (hidden_dim + hidden_dim)  # in + out (typically same)
-            * num_layers
-            * lora_modules_per_layer
-            * bytes_per_param  # adapters in bf16/fp16 even when base is nf4
-        ) * bytes_to_gb
-    else:
-        lora_adapter_gb = 0.0
-
-    # 3. Optimizer state. paged_adamw_8bit (the trainer default on consumer
-    #    cards) stores 2 momentum buffers per trainable param at 1 byte each.
-    #    Full FT trains the whole model; LoRA only trains the adapter (rank
-    #    * (in + out) * num_layers * 7 modules).
-    trainable_params: float
-    if mode == "lora":
-        trainable_params = lora_r * (hidden_dim + hidden_dim) * num_layers * 7
+        targets = target_modules if target_modules is not None else "all-linear"
+        if isinstance(targets, str):
+            targets = [t.strip() for t in targets.split(",") if t.strip()]
+        if "all-linear" in targets:
+            # q, k, v, o, gate, up, down: sum of (in + out) per layer.
+            dims_per_layer = 9 * hidden_dim + 2 * kv_dim + 3 * inter_dim
+        else:
+            per_module = {
+                "q_proj": 2 * hidden_dim, "o_proj": 2 * hidden_dim,
+                "k_proj": hidden_dim + kv_dim, "v_proj": hidden_dim + kv_dim,
+                "gate_proj": hidden_dim + inter_dim, "up_proj": hidden_dim + inter_dim,
+                "down_proj": hidden_dim + inter_dim,
+            }
+            dims_per_layer = sum(per_module.get(t, 2 * hidden_dim) for t in targets)
+        trainable_params = float(lora_r * dims_per_layer * num_layers)
+        lora_adapter_gb = trainable_params * 4 * bytes_to_gb
+        optimizer_state_gb = trainable_params * 8.4 * bytes_to_gb
     else:
         trainable_params = params
-    # paged 8-bit Adam: 2 buffers * 1 byte + gradient (bytes_per_param)
-    optimizer_state_gb = (
-        trainable_params * (2 * 1 + bytes_per_param)
-    ) * bytes_to_gb
+        lora_adapter_gb = 0.0
+        # Gradients (16-bit) + the paged 8-bit optimizer full mode forces:
+        # 5.3 bytes/param SYSTEM-WIDE. PyTorch's own counters see only ~2 of
+        # them (bitsandbytes keeps the paged optimizer state in CUDA managed
+        # memory): SmolLM3-3B, batch 4 x 512, measured 22.0 GiB on the device
+        # against 12.6 GiB reported by torch (RTX 5090, 2026-09-30).
+        optimizer_state_gb = trainable_params * 5.3 * bytes_to_gb
 
-    # 4. Activations. With gradient checkpointing the activation memory
-    #    scales as sqrt(num_layers) instead of linearly. Mode='full'
-    #    enables gradient_checkpointing=True by default; mode='lora'
-    #    inherits the setting from settings.lora.use_gradient_checkpointing.
-    activation_layer_factor = (
-        max(1.0, num_layers ** 0.5) if mode == "full"
-        else float(num_layers)
-    )
-    activations_gb = (
-        batch_size
-        * max_seq_length
-        * hidden_dim
-        * activation_layer_factor
-        * bytes_per_param
-        * 2  # forward + backward
-    ) * bytes_to_gb
+    # 4. Per-token cost: the loss's fp32 logits plus activations. Linear in
+    #    the row length (no seq x seq attention scores are kept). Unsloth's
+    #    compiled loss needs about half the logits memory on some models; the
+    #    full figure is used so the estimate does not read low.
+    token_bytes = 4.0 * vocab_size + 30.0 * hidden_dim
+    if not gradient_checkpointing:
+        # Every layer's activations stay alive for the backward pass
+        # (measured on Llama 3.2 1B and 3B and SmolLM2 135M).
+        token_bytes += num_layers * (20.0 * hidden_dim + 6.0 * inter_dim)
+        notes.append("gradient checkpointing off: every layer's activations are kept")
+    row_bytes = token_bytes * seq
+    # A floor every run pays: one transient fp32 copy of the embedding table
+    # (measured: 0.98 GiB on Llama 3.2 1B, 2.03 GiB on Qwen2.5 7B, 2.37 GiB
+    # on Qwen3.5 4B). Small batches of short rows cost this much and no less.
+    # These same two formulas (``token_bytes`` and ``floor_bytes``) are the
+    # physical ceilings ``vram_calibration.check_physical_bounds`` fits a
+    # measured ``lin_bytes`` / ``floor_gib`` against, so a calibration fit
+    # cannot silently absorb a cost neither formula models.
+    floor_bytes = 4.0 * vocab_size * hidden_dim
+    activations_gb = max(floor_bytes, batch_size * row_bytes) * bytes_to_gb
     if mode == "full":
         notes.append(
-            "mode='full' assumes gradient_checkpointing=True (sqrt(L) "
-            "activation memory)"
+            "mode='full': fitted on two runs (135M, 3B); the total is system-wide "
+            "(torch's own counters read lower)"
         )
 
-    # 5. KV cache. batch * seq_len * num_heads * head_dim * num_layers * 2 (k+v)
-    #    bytes_per_param-sized. Training rarely keeps the full KV cache (it's
-    #    primarily an inference cost) but transformers libraries allocate it
-    #    transiently during forward; the constant approximates that share.
-    head_dim = hidden_dim // max(1, num_heads)
-    kv_cache_gb = (
-        batch_size
-        * max_seq_length
-        * num_heads
-        * head_dim
-        * num_layers
-        * 2  # k + v
-        * bytes_per_param
-        * 0.25  # Training amortization factor — full cache not retained
-    ) * bytes_to_gb
+    # 5. Kept for the breakdown's shape; training holds no KV cache.
+    kv_cache_gb = 0.0
 
     # 6. v1.7 FSDP2 CPU-offload (mode='full', full_ft_offload=True). Params +
     #    gradients + optimizer state spill into host RAM; the GPU keeps only the
@@ -1419,6 +1598,65 @@ def estimate_vram(
             f"(PCIe-bound: ~14.7 s/step at 7.6B)"
         )
 
+    source = "estimate"
+    sft = str(method or "sft").lower() == "sft"
+    if not sft:
+        notes.append(
+            f"method {method!r} processes two sequences per example; the "
+            "estimate prices one, so expect more"
+        )
+    if use_calibration and not offload and gradient_checkpointing and sft:
+        try:
+            from . import vram_calibration as _cal
+
+            measured = _cal.lookup(model, mode, bool(quantize_base))
+        except Exception as exc:  # noqa: BLE001 - a bad store never breaks the estimate
+            logger.debug("vram calibration lookup failed: %r", exc)
+            measured = None
+        if measured is not None and not measured.covers(seq):
+            notes.append(
+                f"a measurement exists for this model but probed rows up to "
+                f"{measured.seq_max} tokens; not used for {seq}-token rows"
+            )
+            measured = None
+        if measured is not None:
+            # This model was measured on this GPU: its own load size and
+            # per-row cost replace the formula's; the adapter is still an
+            # exact parameter count.
+            extra = (
+                float(trainable_params) - measured.probe_trainable_params
+                if mode == "lora"
+                else 0.0
+            )
+            model_weights_gb = measured.load_gib
+            lora_adapter_gb = extra * _cal.ADAPTER_BYTES_LOADED * bytes_to_gb
+            # Full fine-tuning: the probes' overhead already holds the
+            # gradients and optimizer state; it replaces the formula's term
+            # (adding both counted them twice).
+            optimizer_state_gb = (
+                extra * _cal.ADAPTER_BYTES_TRAINING * bytes_to_gb
+                if mode == "lora"
+                else measured.fixed_gib
+            )
+            rows_gb = measured.rows_gib(batch_size, seq)
+            if rows_gb is None:
+                # The card had no room for an informative probe: the load
+                # size and the floor are measured, the row cost is the formula's.
+                rows_gb = batch_size * row_bytes * bytes_to_gb
+            activations_gb = max(measured.floor_gib, rows_gb)
+            kv_cache_gb = 0.0
+            source = "measured"
+            notes = [
+                f"measured on this GPU ({measured.machine.get('gpu', 'GPU')}, "
+                f"{measured.measured_at})"
+                + (
+                    f"; highest per-token cost of the probes (they differed by "
+                    f"{measured.max_residual_pct:.0f}%)"
+                    if measured.rows_measured
+                    else "; load size measured, per-row cost from the formula"
+                )
+            ]
+
     subtotal = (
         model_weights_gb
         + lora_adapter_gb
@@ -1445,6 +1683,7 @@ def estimate_vram(
         lora_r=lora_r,
         host_ram_gb=host_ram_gb,
         notes=notes,
+        source=source,
     )
 
 
@@ -1465,6 +1704,257 @@ def estimate_vram(
 # call this without instantiating a separate Trainer, and the static-method
 # form would put a hidden coupling on Trainer's MRO. Plain functions stay
 # easy to mock in tests too.
+
+
+def _prefer_efficient_sdpa(*, unsloth_loaded: bool) -> bool:
+    """Make Unsloth's SDPA attention use PyTorch's memory-efficient kernel.
+
+    Without flash-attention or xFormers (every Windows install), Unsloth's
+    attention goes through ``torch.nn.functional.scaled_dot_product_attention``
+    and, for grouped-query models (Llama, Qwen, ...), passes ``enable_gqa=True``.
+    PyTorch can honour that flag only in its flash kernel, which is not in the
+    Windows wheels, or in its "math" kernel, which materialises the full
+    ``heads x seq x seq`` score matrix in fp32, four times over.
+
+    Measured on an RTX 5090 (torch 2.10 cu128), one row of 2,048 tokens at 32
+    heads: 2.02 GiB with ``enable_gqa``, 0.03 GiB with the key/value heads
+    expanded to the query head count (the memory-efficient kernel then runs,
+    with or without a mask). In real training, Llama 3.2 1B QLoRA at batch 4 x
+    2,048 with Unsloth's packed, flattened batch: out of memory past 25.7 GiB
+    before, 5.35 GiB after, same loss, and 9.86 GiB at batch 8 (linear).
+
+    Unsloth already has the expansion path, for PyTorch builds whose SDPA has
+    no ``enable_gqa``; its modules read a ``SDPA_HAS_GQA`` flag at call time.
+    Setting that flag False selects the path. Samples stay whole and isolated
+    (Unsloth's block mask), unlike a switch to wrapped packing.
+
+    No-op when Unsloth did not load the model, when Unsloth has flash-attention
+    or xFormers (those kernels handle the packed batch themselves), or when a
+    future Unsloth no longer has the flag. Returns True when a flag was changed.
+    """
+    if not unsloth_loaded:
+        return False
+    import sys as _sys
+
+    dispatch = _sys.modules.get("unsloth.utils.attention_dispatch")
+    if dispatch is None or not hasattr(dispatch, "SDPA_HAS_GQA"):
+        return False
+    if getattr(dispatch, "HAS_FLASH_ATTENTION", False) or getattr(dispatch, "HAS_XFORMERS", False):
+        return False
+    changed = False
+    for name, module in list(_sys.modules.items()):
+        if module is None or not (name == "unsloth" or name.startswith("unsloth.")):
+            continue
+        if getattr(module, "SDPA_HAS_GQA", None) is True:
+            module.SDPA_HAS_GQA = False  # type: ignore[attr-defined]
+            changed = True
+    return changed
+
+
+#: Bytes per trainable parameter a full fine-tune holds beyond the weights:
+#: 16-bit gradients plus the 8-bit AdamW state and its transients (measured
+#: 5.45 on Llama 3.2 1B with ``adamw_8bit``, RTX 5090, 2026-10-02).
+_FULL_FT_TRAIN_BYTES_PER_PARAM = 5.5
+#: Share of the free GPU memory the non-paged optimizer may be planned into.
+_FULL_FT_UNPAGED_SHARE = 0.9
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _full_ft_needs_paged_optimizer(
+    model: Any, batch_size: int, max_seq_length: int
+) -> bool | None:
+    """On Windows: must a full fine-tune use the PAGED 8-bit optimizer?
+
+    ``paged_adamw_8bit`` keeps its state in CUDA managed memory, which lets
+    it spill into system RAM when the card is too small. On Windows that
+    memory is paged by the display driver, and a run using it stalled the
+    whole desktop twice on an RTX 5090 (2026-10-02): a Llama 3.2 1B full
+    fine-tune froze the screen at 12.7 GB of 32 GB used, ``nvidia-smi``
+    stopped answering, and the process took minutes to die. The same run
+    with the non-paged ``adamw_8bit`` used 10.1 GB and never slowed the
+    desktop (``nvidia-smi`` answered in 0.12 s at worst).
+
+    So on Windows the paged optimizer is kept for the one case that needs
+    it: the gradients and optimizer state do not fit in the GPU memory that
+    is free now (the weights are already loaded).
+
+    Returns None when this is not Windows, there is no CUDA device, or the
+    model cannot be sized: the caller keeps the long-standing default
+    (paged). Otherwise True (paged needed) or False (non-paged fits).
+    """
+    if not _is_windows():
+        return None
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return None
+        free_bytes, _total = torch.cuda.mem_get_info()
+        trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        cfg = getattr(model, "config", None)
+        vocab = int(getattr(cfg, "vocab_size", 0) or 0)
+        hidden = int(getattr(cfg, "hidden_size", 0) or 0)
+    except Exception as exc:  # noqa: BLE001 - sizing only; keep the default
+        logger.debug("full fine-tune optimizer sizing failed: %r", exc)
+        return None
+    if trainable <= 0:
+        return None
+    # Rows: the loss's fp32 logits plus activations (see estimate_vram), or
+    # the embedding-copy floor every run pays, whichever is larger.
+    rows = max(
+        4.0 * vocab * hidden,
+        float(batch_size) * float(max_seq_length) * (4.0 * vocab + 30.0 * hidden),
+        1024.0**3,
+    )
+    needed = trainable * _FULL_FT_TRAIN_BYTES_PER_PARAM + rows
+    return bool(needed > free_bytes * _FULL_FT_UNPAGED_SHARE)
+
+
+#: A LoRA shape is chosen automatically when its estimate at batch 1 is within
+#: this share of the GPU memory that is free; an automatic batch size when its
+#: estimate is within this one.
+_AUTO_SHAPE_SHARE = 0.85
+_AUTO_BATCH_SHARE = 0.90
+_AUTO_BATCH_SIZES = (8, 6, 4, 2, 1)
+
+
+def _free_vram_gib() -> float | None:
+    """GPU memory free right now on the current CUDA device (GiB), or None
+    when there is no CUDA device or it cannot be asked."""
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return None
+        free_bytes, _total = torch.cuda.mem_get_info()
+        return float(free_bytes) / (1024**3)
+    except Exception as exc:  # noqa: BLE001 - advisory; the caller keeps its defaults
+        logger.debug("free VRAM query failed: %r", exc)
+        return None
+
+
+@dataclass
+class LoraShape:
+    """A resolved LoRA shape: which preset, and its rank, alpha and targets."""
+
+    preset: str  # "quality" | "balanced" | "fast" | "custom"
+    r: int
+    lora_alpha: int
+    target_modules: str | list[str] | None  # None: the settings value
+    chosen_for_card: bool = False  # picked by fit, not named by the caller
+    fits: bool = True
+    note: str = ""
+
+
+def resolve_lora_shape(
+    model: str,
+    *,
+    preset: str | None = None,
+    lora_r: int | None = None,
+    lora_alpha: int | None = None,
+    target_modules: str | list[str] | None = None,
+    max_seq_length: int = 2048,
+    quantize_base: bool = True,
+    gradient_checkpointing: bool = True,
+    free_gib: float | None = None,
+) -> LoraShape:
+    """Decide the LoRA rank, alpha and target modules for a run.
+
+    * A named preset (``"quality"``, ``"balanced"``, ``"fast"``) is that
+      shape; an explicit ``lora_r`` / ``lora_alpha`` / ``target_modules``
+      replaces that one field.
+    * ``None`` / ``"auto"`` with any explicit field, or with LoRA settings
+      changed from their defaults (``BACKPROPAGATE_LORA__*``), is the
+      caller's own shape: explicit fields, the rest from settings. Nothing is
+      chosen for them.
+    * ``None`` / ``"auto"`` with nothing set picks the largest preset whose
+      estimate at batch 1 (:func:`estimate_vram`, full ``max_seq_length``
+      rows) is within 85% of ``free_gib``: quality, then balanced, then fast.
+      With ``free_gib`` None (no CUDA device) it is quality, as before.
+      When nothing fits it is fast, with ``fits=False``.
+
+    The default used to be rank 256 on every linear layer whatever the card.
+    On a 7B model that needs about 17 GB at batch 1, so on a 16 GB card it
+    could not run, and halving the batch could not fix it. Raises
+    ``ValueError`` for an unknown preset name.
+    """
+    from .config import LORA_PRESET_ORDER, LORA_PRESETS
+
+    name = (preset or "auto").strip().lower()
+    if name != "auto" and name not in LORA_PRESETS:
+        raise ValueError(
+            f"Unknown LoRA preset {preset!r}. Available: auto, " + ", ".join(LORA_PRESET_ORDER)
+        )
+    if name != "auto":
+        chosen = LORA_PRESETS[name]
+        return LoraShape(
+            preset=name,
+            r=int(lora_r) if lora_r is not None else chosen.r,
+            lora_alpha=int(lora_alpha) if lora_alpha is not None else chosen.lora_alpha,
+            target_modules=target_modules if target_modules is not None else chosen.target_modules,
+        )
+
+    quality = LORA_PRESETS["quality"]
+    settings_changed = (
+        settings.lora.r != quality.r
+        or settings.lora.lora_alpha != quality.lora_alpha
+        or settings.lora.target_modules != quality.target_modules
+    )
+    if lora_r is not None or lora_alpha is not None or target_modules is not None or settings_changed:
+        return LoraShape(
+            preset="custom",
+            r=int(lora_r) if lora_r is not None else int(settings.lora.r),
+            lora_alpha=int(lora_alpha) if lora_alpha is not None else int(settings.lora.lora_alpha),
+            target_modules=target_modules,
+        )
+    if free_gib is None or free_gib <= 0:
+        return LoraShape("quality", quality.r, quality.lora_alpha, None)
+
+    budget = free_gib * _AUTO_SHAPE_SHARE
+    needs: dict[str, float] = {}
+    for candidate in LORA_PRESET_ORDER:
+        shape = LORA_PRESETS[candidate]
+        try:
+            needs[candidate] = float(
+                estimate_vram(
+                    model,
+                    lora_r=shape.r,
+                    batch_size=1,
+                    max_seq_length=max_seq_length,
+                    quantize_base=quantize_base,
+                    gradient_checkpointing=gradient_checkpointing,
+                    target_modules=shape.target_modules,
+                ).total_gb
+            )
+        except Exception as exc:  # noqa: BLE001 - no estimate: keep the long-standing default
+            logger.debug("LoRA shape estimate failed for %s: %r", candidate, exc)
+            return LoraShape("quality", quality.r, quality.lora_alpha, None)
+        if needs[candidate] <= budget:
+            note = ""
+            if candidate != "quality":
+                note = (
+                    f"LoRA preset {candidate} (rank {shape.r}) chosen for this GPU: "
+                    f"quality (rank {quality.r}) needs about {needs['quality']:.1f} GB "
+                    f"at batch 1 and {free_gib:.1f} GB is free. Pass --lora-preset "
+                    "quality (or lora_preset='quality') to use it anyway."
+                )
+            return LoraShape(
+                candidate, shape.r, shape.lora_alpha,
+                None if candidate == "quality" else shape.target_modules,
+                chosen_for_card=True, note=note,
+            )
+    fast = LORA_PRESETS["fast"]
+    return LoraShape(
+        "fast", fast.r, fast.lora_alpha, fast.target_modules, chosen_for_card=True, fits=False,
+        note=(
+            f"No LoRA preset is estimated to fit: even fast (rank {fast.r}) needs about "
+            f"{needs['fast']:.1f} GB at batch 1 and {free_gib:.1f} GB is free. Using fast; "
+            "a smaller model or a shorter --max-seq-length is the fix."
+        ),
+    )
 
 
 def _build_sft_config(
@@ -1492,6 +1982,10 @@ def _build_sft_config(
     # ``self.optim`` through so the per-invocation kwarg flows
     # end-to-end.
     optim: str | None = None,
+    # mode='full' only. None / True: force the paged 8-bit optimizer (the
+    # long-standing default). False: the caller sized the run and the
+    # non-paged ``adamw_8bit`` fits (see _full_ft_needs_paged_optimizer).
+    full_ft_paged_optim: bool | None = None,
     # v1.4 BACKEND-F-008 (Wave 6b features): training mode. ``"lora"`` (the
     # default) preserves pre-Wave-6b behavior byte-identically — operators
     # who don't pass mode='full' see no change. ``"full"`` enables full
@@ -1505,6 +1999,11 @@ def _build_sft_config(
     # Wave 6a.5 hotfix rather than fork the helper.
     mode: str = "lora",
     full_ft_offload: bool = False,
+    # ui-v2 P3: ``False`` (``--no-gradient-checkpointing``) forces
+    # ``gradient_checkpointing=False`` on the SFTConfig for mode='lora' (TRL's
+    # default is True, so omitting it is not enough). None / True leave the
+    # config exactly as before; mode='full' ignores it (always checkpoints).
+    gradient_checkpointing: bool | None = None,
 ) -> Any:
     """Assemble an ``SFTConfig`` with the v1.3 quality contracts applied.
 
@@ -1584,8 +2083,28 @@ def _build_sft_config(
         # paged_adamw_8bit on <24GB cards already; for mode='full' we
         # short-circuit that path so the upgrade fires even on 24GB cards
         # (which the LoRA detector would have left alone).
-        _configured_optim = "paged_adamw_8bit"
-    resolved_optim = Trainer._detect_optim_for_card(_configured_optim)
+        if full_ft_paged_optim is False:
+            logger.info(
+                "Full fine-tune on Windows: the optimizer state fits in free "
+                "GPU memory, using adamw_8bit (the paged variant can stall "
+                "the desktop)."
+            )
+        else:
+            _configured_optim = "paged_adamw_8bit"
+            if full_ft_paged_optim is True:
+                logger.warning(
+                    "Full fine-tune on Windows: gradients and optimizer state "
+                    "do not fit in free GPU memory, so the paged 8-bit "
+                    "optimizer is used and pages through system memory. The "
+                    "desktop can become slow or stop responding while this "
+                    "runs. A smaller model, LoRA, or --full-ft-offload avoids it."
+                )
+    if mode == "full" and full_ft_paged_optim is False and _configured_optim == "adamw_8bit":
+        # Not through the detector: it upgrades adamw_8bit to the paged
+        # variant on cards under 24 GB. False is only passed with CUDA present.
+        resolved_optim = "adamw_8bit"
+    else:
+        resolved_optim = Trainer._detect_optim_for_card(_configured_optim)
     resolved_bf16, resolved_fp16 = Trainer._detect_optimal_dtype(
         settings.training.bf16, settings.training.fp16
     )
@@ -1646,6 +2165,10 @@ def _build_sft_config(
         # default for HF gradient checkpointing — avoids the silent bug
         # where reentrant=True breaks DDP gradients on some models.
         kwargs["gradient_checkpointing_kwargs"] = {"use_reentrant": False}
+    elif gradient_checkpointing is False:
+        # --no-gradient-checkpointing (mode='lora'): TRL's SFTConfig defaults
+        # gradient_checkpointing=True, so it must be turned off explicitly.
+        kwargs["gradient_checkpointing"] = False
 
     # v1.7: FSDP2 CPU-offload for the full-FT escape hatch. Spills params +
     # optimizer state into host RAM via fully_shard + CPUOffloadPolicy so a
@@ -1717,7 +2240,10 @@ def _build_sft_config(
 # bundled .jinja chat templates without an encoding, which fails under cp1252
 # on Windows; fixed upstream in trl 1.6.0. Drop the ``!=`` clauses when the
 # floor passes 1.6. (Anyone pinned inside the range can set ``PYTHONUTF8=1``.)
-_TRL_SUPPORTED_SPEC = ">=0.18,<2,!=1.1.*,!=1.2.*,!=1.3.*,!=1.4.*,!=1.5.*"
+# trl 1.15.0 is excluded too: its SFT loss always runs a Triton-only fused
+# LM-head kernel, which fails on a CPU-only machine (huggingface/trl#7659,
+# fixed upstream by #7669).
+_TRL_SUPPORTED_SPEC = ">=0.18,<2,!=1.1.*,!=1.2.*,!=1.3.*,!=1.4.*,!=1.5.*,!=1.15.0"
 
 
 def _config_declares(config_cls: Any, name: str) -> bool:
@@ -1839,7 +2365,7 @@ def _build_orpo_config(
     # ``RUNTIME_FP8_UNSUPPORTED``), and the same shape as the CPO / KTO guards
     # below. SFT is unaffected (it imports SFTConfig/SFTTrainer separately).
     try:
-        from trl import ORPOConfig
+        from trl import ORPOConfig  # type: ignore[attr-defined]
     except ImportError:
         try:
             from trl.experimental.orpo import ORPOConfig  # type: ignore[no-redef]
@@ -1988,7 +2514,7 @@ def _build_cpo_config(
     # TrainingError (reusing RUNTIME_TRAINING_FAILED — the same code the
     # ORPO/FP8 guards use) only when BOTH miss.
     try:
-        from trl import CPOConfig
+        from trl import CPOConfig  # type: ignore[attr-defined]
     except ImportError:
         try:
             from trl.experimental.cpo import CPOConfig  # type: ignore[no-redef]
@@ -2318,6 +2844,55 @@ def _apply_train_on_responses_only(
         return sft_trainer, None
 
 
+# W&B modes in which ``wandb.init()`` runs without an API key.
+_WANDB_KEYLESS_MODES = frozenset({"offline", "disabled", "dryrun"})
+
+
+def _wandb_credential_source() -> str | None:
+    """Name where W&B would get its credentials from, or ``None`` if nowhere.
+
+    ``report_to="auto"`` used to add W&B whenever the package was importable,
+    so a ``[monitoring]`` / ``[full]`` install that never ran ``wandb login``
+    crashed at the first step with wandb's ``UsageError: No API key
+    configured``. This mirrors the lookup wandb itself does at ``wandb.init()``
+    (env vars, then the netrc file ``wandb login`` writes) using only the
+    standard library: no wandb import, no network call, no prompt.
+
+    Returns the source (``"WANDB_MODE=offline"``, ``"WANDB_API_KEY"``,
+    ``"WANDB_IDENTITY_TOKEN_FILE"``, or the netrc path), or ``None``.
+    """
+    mode = os.environ.get("WANDB_MODE", "").strip().lower()
+    if mode in _WANDB_KEYLESS_MODES:
+        return f"WANDB_MODE={mode}"
+    for var in ("WANDB_API_KEY", "WANDB_IDENTITY_TOKEN_FILE"):
+        if os.environ.get(var, "").strip():
+            return var
+
+    import netrc
+    from urllib.parse import urlsplit
+
+    base_url = os.environ.get("WANDB_BASE_URL", "").strip() or "https://api.wandb.ai"
+    host = urlsplit(base_url).netloc
+    if not host:
+        return None
+    # Same search order as wandb: $NETRC, then ~/.netrc, then ~/_netrc.
+    candidates: list[Path] = []
+    if os.environ.get("NETRC"):
+        candidates.append(Path(os.environ["NETRC"]).expanduser())
+    candidates += [Path("~/.netrc").expanduser(), Path("~/_netrc").expanduser()]
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            creds = netrc.netrc(str(path)).authenticators(host)
+        except (netrc.NetrcParseError, OSError) as exc:
+            logger.debug(f"could not read netrc file {path}: {exc}")
+            continue
+        if creds and creds[2]:
+            return str(path)
+    return None
+
+
 class Trainer:
     """
     Headless LLM fine-tuning trainer with smart defaults.
@@ -2417,10 +2992,12 @@ class Trainer:
         unsloth_fallback: bool = True,
         # F-005: experiment-tracker wiring. Default "auto" detects installed
         # trackers via feature_flags (wandb / tensorboard / mlflow) and wires
-        # them all. Pass "none" or None to disable. Pass a list of strings
-        # (e.g. ["wandb"]) to force a specific tracker set; we DO NOT
-        # validate that the tracker is installed in that branch — TRL will
-        # raise a clean ImportError if it isn't.
+        # them all, except W&B when it has no credentials (see
+        # _wandb_credential_source). Pass "none" or None to disable. Pass a
+        # list of strings (e.g. ["wandb"]) to force a specific tracker set; we
+        # DO NOT validate that the tracker is installed in that branch — TRL
+        # will raise a clean ImportError if it isn't. An explicit W&B request
+        # with W&B installed but not logged in raises CONFIG_INVALID_SETTING.
         report_to: str | list[str] | None = "auto",
         # F-014: explicit override for the (instruction_marker, response_marker)
         # pair fed into Unsloth's train_on_responses_only. Default ``None`` ⇒
@@ -2601,6 +3178,27 @@ class Trainer:
         block_order: str | None = None,
         block_writeback: str | None = None,
         block_train_embeddings: bool | None = None,
+        # ui-v2 P3 (CLI parity): per-run overrides the web form passes through
+        # ``backprop train`` / ``backprop multi-run``. All default to None ⇒ the
+        # settings layer governs and a caller who never passes them sees the
+        # exact pre-P3 behavior.
+        #
+        # ``target_modules`` — LoRA target modules for THIS run: a list of
+        # module names or the PEFT wildcard ``"all-linear"``. Overrides
+        # ``settings.lora.target_modules`` in BOTH loaders (unsloth +
+        # transformers/PEFT). mode='full' attaches no adapter, so it is ignored
+        # there.
+        target_modules: str | list[str] | None = None,
+        # ``gradient_checkpointing`` — False turns activation checkpointing off
+        # for THIS run (overrides ``settings.lora.use_gradient_checkpointing``
+        # in the unsloth loader, ``prepare_model_for_kbit_training`` in the
+        # transformers loader, and the SFTConfig flag). None/True keep the
+        # historical behavior. mode='full' always checkpoints (the 16 GB-card
+        # memory contract) and logs one WARNING when asked to turn it off.
+        gradient_checkpointing: bool | None = None,
+        # ``run_name`` — experiment-tracker (W&B / MLflow / TensorBoard) run
+        # name. None keeps the generated ``backprop-<run_id[:12]>``.
+        run_name: str | None = None,
     ) -> None:
         # Use settings as defaults, override with provided values
         # NOTE: Use `is not None` checks instead of falsy `or` to allow
@@ -3016,6 +3614,24 @@ class Trainer:
         # thread into BitsAndBytesConfig / FastLanguageModel.
         self._load_in_4bit_explicit = load_in_4bit is not None
         self._load_in_4bit = load_in_4bit if load_in_4bit is not None else True
+        # ui-v2 P3: per-run overrides (see the __init__ signature). Stored RAW
+        # (None = "defer to settings") and resolved at load / build time so a
+        # settings change between construction and load_model() still applies.
+        self._target_modules_override = target_modules
+        self._gradient_checkpointing_override = gradient_checkpointing
+        self.run_name = run_name
+        if self.mode == "full":
+            if gradient_checkpointing is False:
+                logger.warning(
+                    "gradient_checkpointing=False is ignored with mode='full': "
+                    "full fine-tuning always uses gradient checkpointing "
+                    "(activation-memory contract). Flag ignored."
+                )
+            if target_modules is not None:
+                logger.info(
+                    "target_modules is ignored with mode='full' (no LoRA "
+                    "adapter is attached)."
+                )
         # v1.5 T2.1: FP8-effective state. Stays False unless load_model()
         # successfully converts ≥1 base linear to Float8Linear; the gate ladder
         # below may also force it False (unsupported card / missing lib) BEFORE
@@ -3460,6 +4076,8 @@ class Trainer:
         # invoked lazily at train()-time so feature detection picks up
         # late-installed trackers (e.g. tracker installed after import).
         self._report_to_intent: str | list[str] | None = report_to
+        # Log the auto-mode "wandb skipped" line once, not once per multi-run run.
+        self._wandb_skip_logged = False
 
         # Internal state
         self._model: Any = None
@@ -3483,6 +4101,39 @@ class Trainer:
 
         # Apply Windows fixes
         self._apply_windows_fixes()
+
+        # LoRA shape and batch that fit this GPU (see resolve_lora_shape).
+        if self.mode == "lora":
+            try:
+                shape = resolve_lora_shape(
+                    self.model_name,
+                    preset=lora_preset,
+                    lora_r=lora_r,
+                    lora_alpha=lora_alpha,
+                    target_modules=target_modules,
+                    max_seq_length=self.max_seq_length,
+                    quantize_base=bool(self._load_in_4bit),
+                    gradient_checkpointing=gradient_checkpointing is not False,
+                    free_gib=_free_vram_gib(),
+                )
+            except ValueError as exc:
+                raise InvalidSettingError(
+                    setting_name="lora_preset",
+                    value=lora_preset,
+                    expected="one of: auto, quality, balanced, fast",
+                    suggestion=str(exc),
+                ) from exc
+            self.lora_r, self.lora_alpha = shape.r, shape.lora_alpha
+            if shape.target_modules is not None:
+                self._target_modules_override = shape.target_modules
+            if shape.preset != "custom":
+                self.lora_preset = shape.preset
+            elif self.lora_preset == "auto":
+                self.lora_preset = "quality"  # the label run history has always carried
+            if shape.note:
+                (logger.info if shape.fits else logger.warning)(shape.note)
+        if batch_size == "auto":
+            self.batch_size = self._fit_auto_batch(self.batch_size)
 
         logger.info(f"Trainer initialized: {self.model_name}")
         logger.info(f"  LoRA: r={self.lora_r}, alpha={self.lora_alpha}")
@@ -3551,9 +4202,16 @@ class Trainer:
            will raise a clean error if a name is bogus).
         3. The intent is the string ``"auto"`` (the default) → detect
            installed trackers via feature_flags; return a list of the
-           ones present, or ``"none"`` if none are.
+           ones present, or ``"none"`` if none are. W&B is left out, with
+           one INFO line, when it has no credentials
+           (:func:`_wandb_credential_source`).
         4. Otherwise the intent is a single tracker name as a string
            → wrap it in a list.
+
+        An explicit W&B request (rules 2 and 4) with W&B installed but no
+        credentials raises :class:`ConfigurationError`
+        (``CONFIG_INVALID_SETTING``) here, at the start of ``train()``,
+        instead of wandb's ``UsageError`` at the first step.
         """
         intent = self._report_to_intent
         if intent is None:
@@ -3564,11 +4222,23 @@ class Trainer:
                 return "none"
             if normalized != "auto":
                 # Single named tracker (e.g. "wandb").
-                return [normalized]
-            # Auto-resolve: pick up everything that's installed.
+                return self._require_wandb_credentials([normalized])
+            # Auto-resolve: pick up everything that's installed. W&B also
+            # needs credentials; TensorBoard and MLflow (default ./mlruns
+            # store) write locally and need none.
             trackers: list[str] = []
             if check_feature("wandb"):
-                trackers.append("wandb")
+                if _wandb_credential_source() is not None:
+                    trackers.append("wandb")
+                elif not self._wandb_skip_logged:
+                    self._wandb_skip_logged = True
+                    logger.info(
+                        "Experiment tracking: wandb is installed but not logged "
+                        "in, so it is skipped. Run `wandb login` (or set "
+                        "WANDB_API_KEY) and the default report_to=auto picks it "
+                        "up; set WANDB_MODE=offline to log locally without an "
+                        "account, or pass --report-to none to turn tracking off."
+                    )
             if check_feature("tensorboard"):
                 trackers.append("tensorboard")
             if check_feature("mlflow"):
@@ -3577,13 +4247,38 @@ class Trainer:
         if isinstance(intent, list):
             # Operator-supplied list — pass through unchanged. Lower-case
             # names so trivial case mismatches don't make TRL choke.
-            return [str(t).strip().lower() for t in intent if t]
+            return self._require_wandb_credentials(
+                [str(t).strip().lower() for t in intent if t]
+            )
         # Unknown type — fall back to "none" defensively.
         logger.warning(
             f"Trainer.report_to has unexpected type {type(intent).__name__}; "
             "falling back to 'none'."
         )
         return "none"
+
+    def _require_wandb_credentials(self, trackers: list[str]) -> list[str]:
+        """Fail fast on an explicit W&B request that wandb would reject.
+
+        Only checked when wandb is installed; a missing package keeps the
+        existing contract (TRL raises its own ImportError).
+        """
+        if (
+            "wandb" in trackers
+            and check_feature("wandb")
+            and _wandb_credential_source() is None
+        ):
+            raise ConfigurationError(
+                "report_to includes 'wandb', but W&B has no API key configured.",
+                details={"setting": "report_to", "value": trackers},
+                suggestion=(
+                    "Run `wandb login` or set WANDB_API_KEY; set "
+                    "WANDB_MODE=offline to log locally without an account; or "
+                    "turn tracking off with --report-to none (report_to=\"none\")."
+                ),
+                code="CONFIG_INVALID_SETTING",
+            )
+        return trackers
 
     def _apply_windows_fixes(self) -> None:
         """Apply Windows-specific environment variables."""
@@ -3595,6 +4290,56 @@ class Trainer:
             if settings.windows.cuda_launch_blocking:
                 os.environ["CUDA_LAUNCH_BLOCKING"] = "1"
             logger.debug("Applied Windows-specific fixes")
+
+    def _fit_auto_batch(self, tier_batch: int) -> int:
+        """Lower the card tier's automatic batch size to one that fits.
+
+        The tier table picks a batch from the size of the card alone, so it
+        was too high for a large model or a large adapter (batch 2 on a 16 GB
+        card for a 7B model at rank 256). The largest batch at or below the
+        tier's whose estimate is within 90% of free GPU memory is used. It is
+        never raised above the tier's: a bigger automatic batch would change
+        how long a run of N steps takes for everyone.
+        """
+        free_gib = _free_vram_gib()
+        if free_gib is None or free_gib <= 0 or getattr(self, "full_ft_offload", False):
+            return tier_batch
+        budget = free_gib * _AUTO_BATCH_SHARE
+        need = 0.0
+        try:
+            targets = self._resolved_target_modules() if self.mode == "lora" else None
+            for batch in _AUTO_BATCH_SIZES:
+                if batch > tier_batch:
+                    continue
+                need = float(
+                    estimate_vram(
+                        self.model_name,
+                        mode=self.mode,
+                        lora_r=int(self.lora_r),
+                        batch_size=batch,
+                        max_seq_length=int(self.max_seq_length),
+                        quantize_base=bool(self._load_in_4bit),
+                        gradient_checkpointing=(
+                            getattr(self, "_gradient_checkpointing_override", None) is not False
+                        ),
+                        target_modules=targets,
+                    ).total_gb
+                )
+                if need <= budget:
+                    if batch < tier_batch:
+                        logger.info(
+                            f"Automatic batch size {batch} (the {tier_batch} this card's size "
+                            f"suggests is estimated above the {free_gib:.1f} GB that is free)."
+                        )
+                    return batch
+        except Exception as exc:  # noqa: BLE001 - advisory; keep the tier's batch
+            logger.debug("auto batch estimate failed: %r", exc)
+            return tier_batch
+        logger.warning(
+            f"Even batch size 1 is estimated at about {need:.1f} GB and {free_gib:.1f} GB "
+            "of GPU memory is free. Training will start at batch 1 and may run out of memory."
+        )
+        return 1
 
     def _detect_batch_size(self) -> int:
         """Auto-detect optimal batch size based on available VRAM.
@@ -4534,6 +5279,26 @@ class Trainer:
         # torchao install raises RUNTIME_FP8_UNSUPPORTED.
         self._apply_fp8_to_base()
 
+    def _resolved_target_modules(self) -> str | list[str]:
+        """LoRA target modules for this run: the per-run override
+        (``target_modules=`` / ``--target-modules``) when given, else
+        ``settings.lora.target_modules``. Read by BOTH loaders."""
+        override: str | list[str] | None = getattr(self, "_target_modules_override", None)
+        if override is not None:
+            return override
+        resolved: str | list[str] = settings.lora.target_modules
+        return resolved
+
+    def _gradient_checkpointing_disabled(self) -> bool:
+        """True when the operator turned gradient checkpointing OFF for this
+        run (``gradient_checkpointing=False`` / ``--no-gradient-checkpointing``).
+
+        mode='full' never honors it (full fine-tuning always checkpoints)."""
+        return (
+            getattr(self, "_gradient_checkpointing_override", None) is False
+            and self.mode != "full"
+        )
+
     def _load_with_unsloth(self) -> None:
         """Load model using Unsloth for 2x faster training.
 
@@ -4613,8 +5378,9 @@ class Trainer:
         # passing it — keeps the call backward-compatible with older
         # Unsloth releases whose get_peft_model signature doesn't accept
         # the v1.3 kwargs.
+        requested_target_modules = self._resolved_target_modules()
         target_modules = _unsloth_target_modules(
-            settings.lora.target_modules, self._model
+            requested_target_modules, self._model
         )
         if not target_modules:
             # No linear layers found: refuse here so load_model's fallback to
@@ -4622,7 +5388,7 @@ class Trainer:
             raise ModelLoadError(
                 self.model_name,
                 "Failed to apply LoRA: target_modules="
-                f"{settings.lora.target_modules!r} matched no linear layers in "
+                f"{requested_target_modules!r} matched no linear layers in "
                 "the Unsloth-loaded model",
             )
         lora_kwargs: dict[str, Any] = {
@@ -4631,7 +5397,13 @@ class Trainer:
             "lora_alpha": self.lora_alpha,
             "lora_dropout": self.lora_dropout,
             "bias": "none",
-            "use_gradient_checkpointing": settings.lora.use_gradient_checkpointing,
+            # --no-gradient-checkpointing wins over settings.lora.
+            # use_gradient_checkpointing ("unsloth" by default).
+            "use_gradient_checkpointing": (
+                False
+                if self._gradient_checkpointing_disabled()
+                else settings.lora.use_gradient_checkpointing
+            ),
             "random_state": settings.lora.random_state,
         }
         # v1.3 BACKEND-3: forward use_dora only when True so we don't
@@ -4672,7 +5444,7 @@ class Trainer:
         self.lora_adapted_modules = _count_lora_layers(self._model)
         logger.info(
             "Unsloth LoRA: target_modules=%s (from %r); %d modules adapted.",
-            target_modules, settings.lora.target_modules,
+            target_modules, requested_target_modules,
             self.lora_adapted_modules,
         )
 
@@ -4819,7 +5591,17 @@ class Trainer:
         # non-quantized model and still enables gradient checkpointing + input
         # grads, so it runs for both LoRA variants (byte-identical to pre-v1.5
         # for the 4-bit path).
-        self._model = prepare_model_for_kbit_training(self._model)
+        #
+        # --no-gradient-checkpointing: prepare_model_for_kbit_training turns
+        # gradient checkpointing on by default, so the opt-out must be passed
+        # here (the SFTConfig flag is handled in _build_sft_config). Only
+        # forwarded when the operator asked, so the default call is unchanged.
+        if self._gradient_checkpointing_disabled():
+            self._model = prepare_model_for_kbit_training(
+                self._model, use_gradient_checkpointing=False
+            )
+        else:
+            self._model = prepare_model_for_kbit_training(self._model)
 
         # Apply LoRA. v1.3 BACKEND-3 / BACKEND-6: thread use_dora and
         # init_lora_weights through to PEFT. Built as a kwargs dict so
@@ -4827,10 +5609,11 @@ class Trainer:
         # that doesn't accept the field doesn't make us crash on this
         # call. The trainer logs a warning + carries on with vanilla
         # LoRA when the kwarg is rejected.
+        requested_target_modules = self._resolved_target_modules()
         lora_kwargs: dict[str, Any] = {
             "r": self.lora_r,
             "lora_alpha": self.lora_alpha,
-            "target_modules": settings.lora.target_modules,
+            "target_modules": requested_target_modules,
             "lora_dropout": self.lora_dropout,
             "bias": "none",
             "task_type": "CAUSAL_LM",
@@ -4876,7 +5659,7 @@ class Trainer:
         self.lora_adapted_modules = _count_lora_layers(self._model)
         logger.info(
             "PEFT LoRA: target_modules=%r; %d modules adapted.",
-            settings.lora.target_modules, self.lora_adapted_modules,
+            requested_target_modules, self.lora_adapted_modules,
         )
 
     def _build_trainer(
@@ -5188,6 +5971,13 @@ class Trainer:
             # v1.7: thread the FSDP2 CPU-offload opt-in so _build_sft_config
             # wires fsdp/fsdp_config for the full-FT escape hatch.
             full_ft_offload=self.full_ft_offload,
+            # ui-v2 P3: --no-gradient-checkpointing (None otherwise).
+            gradient_checkpointing=getattr(self, "_gradient_checkpointing_override", None),
+            full_ft_paged_optim=(
+                _full_ft_needs_paged_optimizer(self._model, self.batch_size, self.max_seq_length)
+                if self.mode == "full" and not self.full_ft_offload
+                else None
+            ),
         )
         # v1.5 T2.1 (FP8): layer the FP8 shape requirement ON TOP of the built
         # SFTConfig rather than threading fp8 into _build_sft_config (which
@@ -5204,6 +5994,12 @@ class Trainer:
         if self._fp8_effective:
             _set = self._set_fp8_shape_constraints_on_sft_config
             _set(sft_config)
+        if _prefer_efficient_sdpa(unsloth_loaded=bool(self.use_unsloth)):
+            logger.info(
+                "No flash-attention or xFormers: attention uses PyTorch's "
+                "memory-efficient kernel (key/value heads expanded), so memory "
+                "grows linearly with the batch size and row length."
+            )
         return sft_config
 
     @staticmethod
@@ -5374,6 +6170,7 @@ class Trainer:
         steps: int | None = None,
         samples: int | None = None,
         callback: TrainingCallback | None = None,
+        extra_callbacks: list[Any] | None = None,
         resume_from: str | None = None,
     ) -> TrainingRun:
         """
@@ -5384,6 +6181,10 @@ class Trainer:
             steps: Number of training steps (overrides config)
             samples: Number of samples to use (overrides config)
             callback: Optional callback for training events
+            extra_callbacks: Optional raw HF ``TrainerCallback`` list appended
+                after the ``TrainingCallback`` bridge (ui-v2 P1: the UI's
+                file-event + stop-file watchers ride through here). Not
+                exception-isolated — UI callbacks must be self-guarding.
             resume_from: F-002 — when set, look up the run_id in the on-disk
                 run history (scoped to ``self.output_dir``) and reuse its
                 run_id + last checkpoint path. When ``None`` (default),
@@ -5459,6 +6260,15 @@ class Trainer:
             _ensure_fsdp_runtime()
             self._enforce_offload_fit_for_model(steps_batch=self.batch_size)
 
+        # F-005: resolve report_to once for this train() call. The auto-mode
+        # picks up wandb / tensorboard / mlflow if their packages are installed
+        # (which the [monitoring] extra installs by default); W&B only joins
+        # when it has credentials, so a user who ran ``wandb login`` gets W&B
+        # wiring for free and one who didn't is not crashed at step 1. Done
+        # before load_model() so an explicit W&B request without credentials
+        # fails before the model download / load, not after it.
+        report_to = self._resolve_report_to()
+
         # Load model if not loaded
         if not self._is_loaded:
             self.load_model()
@@ -5527,14 +6337,9 @@ class Trainer:
                 len(train_dataset),
             )
 
-        # F-005: resolve report_to once for this train() call. The auto-mode
-        # picks up wandb / tensorboard / mlflow if their packages are installed
-        # (which the [monitoring] extra installs by default), so a user who
-        # ran ``pip install backpropagate[monitoring]`` AND ``wandb login``
-        # gets W&B wiring for free without re-passing it on every call.
-        # We pre-mint the run_id so the W&B run_name can correlate with our
-        # internal correlation token (see B-001 below).
-        report_to = self._resolve_report_to()
+        # F-005: report_to was resolved before load_model() above. We pre-mint
+        # the run_id so the W&B run_name can correlate with our internal
+        # correlation token (see B-001 below).
         # F-002: reuse the run_id when resuming so the on-disk history record
         # is updated in place rather than producing a duplicate row.
         # F-017: ALSO recover the checkpoint path so the inner SFTTrainer can
@@ -5637,7 +6442,12 @@ class Trainer:
             except Exception as exc:
                 logger.warning(f"Resume lookup failed: {exc}")
         run_id = run_id_for_resume or uuid.uuid4().hex
-        run_name = f"backprop-{run_id[:12]}" if report_to != "none" else None
+        # ui-v2 P3: --run-name overrides the generated tracker run name.
+        run_name = (
+            (getattr(self, "run_name", None) or f"backprop-{run_id[:12]}")
+            if report_to != "none"
+            else None
+        )
 
         # v1.3 BACKEND-5 / BACKEND-7 + Wave 6a BACKEND-A-003: training-args
         # assembly is delegated to a module-level helper so the same defaults
@@ -5662,7 +6472,9 @@ class Trainer:
         _bridge_cb = (
             _build_trl_bridge_callback(callback) if callback is not None else None
         )
-        sft_callbacks = [_bridge_cb] if _bridge_cb is not None else None
+        _extra_cbs = list(extra_callbacks or [])
+        _cbs = ([_bridge_cb] if _bridge_cb is not None else []) + _extra_cbs
+        sft_callbacks: list[Any] | None = _cbs or None
 
         # v1.5 T1.2 (ORPO Wave 2): construct via the shared _build_trainer
         # helper (SFTTrainer or ORPOTrainer per self.method). This is the
@@ -5862,9 +6674,10 @@ class Trainer:
                         _bridge_cb_retry = (
                             _build_trl_bridge_callback(callback) if callback is not None else None
                         )
-                        sft_callbacks_retry = (
-                            [_bridge_cb_retry] if _bridge_cb_retry is not None else None
-                        )
+                        _cbs_retry = (
+                            [_bridge_cb_retry] if _bridge_cb_retry is not None else []
+                        ) + list(extra_callbacks or [])
+                        sft_callbacks_retry: list[Any] | None = _cbs_retry or None
                         self._trainer = self._build_trainer(
                             training_args, train_dataset, sft_callbacks_retry
                         )
@@ -7200,15 +8013,22 @@ class Trainer:
         never sees a half-written PEFT directory (config.json present, weights
         missing — which raises a cryptic 'state_dict missing keys' on the next
         resume attempt). Promotion is crash-safe even when overwriting an
-        existing checkpoint: the prior checkpoint is renamed aside to
-        ``<path>.backup`` (a fast same-directory rename) BEFORE the new one is
-        moved into place, and the backup is deleted only after the promote
-        succeeds. A crash at any point therefore leaves a recoverable
-        checkpoint — the new one at ``<path>``, or the prior one at
-        ``<path>.backup`` (auto-recovered on the next ``save``). This closes
-        the pre-fix window where ``rmtree(output); move(partial)`` could leave
-        NOTHING on disk if the process died mid-promote (a window widened on
-        cross-filesystem moves, where ``shutil.move`` degrades to copy+delete).
+        existing checkpoint: each prior file the save replaces is renamed
+        aside to ``<path>.backup/`` before the new one moves in, under a
+        journal that lets the next ``save`` roll an interrupted promote back
+        (see :func:`checkpoints.promote_partial_dir`). A crash at any point
+        therefore leaves either the complete new save or the complete prior
+        one.
+
+        Only the files the save writes are replaced. Everything else in
+        ``<path>`` survives: the CLI saves into the Trainer's own
+        ``output_dir``, which also holds ``run_history.json``, the
+        ``checkpoint-N/`` dirs and whatever the operator keeps there. (Pre-fix
+        the promote replaced the whole directory and deleted all of them.)
+        The exception is an earlier save's model and tokenizer files
+        (:data:`checkpoints.HF_SAVE_ARTIFACT_PATTERNS`): ones this save did not
+        rewrite are removed, so a LoRA left over from an earlier save cannot
+        shadow merged weights saved over it.
 
         BACKEND-F-007 (Wave 6a): on success the saved checkpoint is also
         registered with a :class:`CheckpointManager` rooted at
@@ -7295,13 +8115,14 @@ class Trainer:
                 "first, call trainer.train(dataset=...) before save()."
             )
 
+        from .checkpoints import (
+            HF_SAVE_ARTIFACT_PATTERNS,
+            promote_partial_dir,
+            recover_interrupted_promote,
+        )
+
         output_path = Path(path or self.output_dir / "lora")
         partial_path = output_path.with_name(output_path.name + ".partial")
-        # TRAINER-A-004: sibling holding the PRIOR checkpoint while the new one
-        # is promoted into place, so a crash mid-promote leaves a recoverable
-        # checkpoint (either the new one at output_path or the prior one here)
-        # rather than nothing.
-        backup_path = output_path.with_name(output_path.name + ".backup")
 
         # Ensure parent exists; the atomic promote at the end places the
         # leaf directory.
@@ -7321,24 +8142,9 @@ class Trainer:
         # Wipe any leftover .partial from a previous crash.
         if partial_path.exists():
             shutil.rmtree(partial_path, ignore_errors=True)
-        # TRAINER-A-004: a stale .backup means a PRIOR save crashed after it
-        # renamed the old checkpoint aside but before it could delete the
-        # backup. If output_path is missing, that backup is the only surviving
-        # copy — recover it rather than wiping it. Only wipe the backup when a
-        # live output_path already exists (the prior promote actually finished).
-        if backup_path.exists():
-            if not output_path.exists():
-                logger.warning(
-                    "Recovering checkpoint from a previous crashed save: "
-                    "promoting %s back to %s (the active checkpoint was missing).",
-                    backup_path, output_path,
-                )
-                try:
-                    shutil.move(str(backup_path), str(output_path))
-                except OSError as e:
-                    logger.warning(f"Failed to recover stale backup checkpoint: {e}")
-            else:
-                shutil.rmtree(backup_path, ignore_errors=True)
+        # TRAINER-A-004: a stale .backup means a PRIOR save crashed mid-
+        # promote. Restore the prior checkpoint from it rather than wiping it.
+        recover_interrupted_promote(output_path)
 
         try:
             partial_path.mkdir(parents=True, exist_ok=False)
@@ -7401,48 +8207,19 @@ class Trainer:
                 except OSError as e:
                     logger.warning(f"Failed to write run_id file: {e}")
 
-            # TRAINER-A-004: crash-safe promote that keeps a recoverable
-            # checkpoint through the entire window. Pre-fix the sequence was
-            # ``rmtree(output_path); move(partial -> output)`` — between those
-            # two statements (a window WIDENED on cross-filesystem moves, where
-            # ``shutil.move`` degrades to copy-then-delete) a crash left NO
-            # checkpoint at all: the prior one deleted, the new one half-copied.
-            # New sequence: rename the prior checkpoint ASIDE (fast same-dir
-            # rename), move the new one in, then delete the backup. A crash
-            # after the rename but before the move leaves the prior checkpoint
-            # at ``backup_path`` (recovered on the next save by the stale-backup
-            # handler above); a crash mid-move leaves the new (partial) at
-            # output_path AND the prior intact at backup_path.
-            had_prior = output_path.exists()
-            if had_prior:
-                # Clear any leftover backup target first (defensive — the
-                # stale-backup handler above already dealt with the common
-                # case, but a same-process double-save could re-create it).
-                if backup_path.exists():
-                    shutil.rmtree(backup_path, ignore_errors=True)
-                os.rename(str(output_path), str(backup_path))
-            try:
-                shutil.move(str(partial_path), str(output_path))
-            except Exception:
-                # Promote failed — restore the prior checkpoint so the operator
-                # is never left WORSE off than before the save attempt.
-                if had_prior and not output_path.exists() and backup_path.exists():
-                    try:
-                        os.rename(str(backup_path), str(output_path))
-                        logger.warning(
-                            "Promote failed; restored the prior checkpoint at %s.",
-                            output_path,
-                        )
-                    except OSError as restore_err:
-                        logger.error(
-                            "Promote failed AND prior-checkpoint restore failed: "
-                            "%s. The prior checkpoint is at %s.",
-                            restore_err, backup_path,
-                        )
-                raise
-            # Promote succeeded — the prior checkpoint is now safe to delete.
-            if had_prior and backup_path.exists():
-                shutil.rmtree(backup_path, ignore_errors=True)
+            # TRAINER-A-004: crash-safe promote. Replaces only the files this
+            # save wrote; run_history.json, checkpoint-N/ and the operator's
+            # own files in output_path are left alone. A failed or interrupted
+            # promote restores the prior files. A prior run_id file goes even
+            # when this save writes none, so it cannot label the new weights,
+            # and so do earlier model / tokenizer files this save did not
+            # rewrite (a stale adapter_config.json would make transformers
+            # load the old adapter instead of these weights).
+            promote_partial_dir(
+                partial_path,
+                output_path,
+                owned_names=("run_id", *HF_SAVE_ARTIFACT_PATTERNS),
+            )
         except CheckpointError:
             raise
         except Exception as e:

@@ -147,6 +147,58 @@ except ImportError:  # pragma: no cover — hypothesis is a test-only dep
 
 
 @pytest.fixture(autouse=True)
+def _no_machine_vram_calibration(tmp_path_factory, monkeypatch):
+    """Point the VRAM calibration store at an empty temp file for every test.
+
+    ``estimate_vram`` prefers a measurement made on this GPU for the model
+    (backpropagate.vram_calibration). A developer rig that has calibrated real
+    models would otherwise see different numbers than CI.
+    """
+    store = tmp_path_factory.getbasetemp() / "vram-calibration-empty.json"
+    monkeypatch.setenv("BACKPROPAGATE_VRAM_CALIBRATION", str(store))
+
+
+@pytest.fixture(autouse=True)
+def _no_leftover_hub_tokens():
+    """Empty the UI's in-memory Hub token store around every test.
+
+    Test states have no browser session, so they all share one key; a token
+    one test set must not look "set" to the next.
+    """
+    import sys
+
+    def _clear() -> None:
+        module = sys.modules.get("backpropagate.ui_state")
+        if module is not None:
+            module._HUB_TOKENS.clear()
+
+    _clear()
+    yield
+    _clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_card_aware_defaults(monkeypatch):
+    """Report no free-VRAM reading to the trainer for every test.
+
+    The trainer picks its default LoRA shape and automatic batch from the GPU
+    memory that is free (``trainer._free_vram_gib``). On a developer rig that
+    depends on what else is running; None gives the long-standing defaults
+    (rank 256, the card tier's batch) everywhere. Tests of the card-aware
+    behaviour set a value themselves.
+    """
+    import sys
+
+    module = sys.modules.get("backpropagate.trainer")
+    if module is None:
+        try:
+            import backpropagate.trainer as module  # noqa: PLC0415
+        except Exception:  # noqa: BLE001 - a test that never imports the trainer
+            return
+    monkeypatch.setattr(module, "_free_vram_gib", lambda: None, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _default_backend_to_cuda(request, monkeypatch):
     """Default the training backend to CUDA for the whole suite.
 
@@ -179,6 +231,20 @@ def _default_backend_to_cuda(request, monkeypatch):
         "backpropagate.mlx_backend.detect_apple_silicon",
     ):
         monkeypatch.setattr(_t, lambda: False, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _ui_workdir_under_tmp(tmp_path, monkeypatch):
+    """Route the Reflex UI working directory (v1.8.2+) into a per-test tmp dir.
+
+    ``cmd_ui`` resolves its Reflex cwd via ui_workdir.ensure_ui_workdir, which
+    writes a stub rxconfig (+ Reflex's build tree on real runs). Without this
+    override, mocked-UI tests would write the stub into the real user profile
+    (%LOCALAPPDATA%/backpropagate/ui). The variable is inert for every test
+    that never reaches the UI launch. Tests exercising the DEFAULT resolution
+    delete this var themselves (same monkeypatch instance, applied later).
+    """
+    monkeypatch.setenv("BACKPROPAGATE_UI_WORKDIR", str(tmp_path / "ui-workdir"))
 
 
 @pytest.fixture

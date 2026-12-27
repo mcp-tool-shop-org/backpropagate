@@ -2,14 +2,18 @@ import type { SiteConfig } from '@mcptoolshop/site-theme';
 
 export const config: SiteConfig = {
   title: 'Backpropagate',
-  description: 'Headless LLM fine-tuning in 3 lines. Smart defaults, VRAM-aware batch sizing, multi-run SLAO, and one-click GGUF export for Ollama.',
+  description: 'Headless LLM fine-tuning in 3 lines. Smart defaults, VRAM-aware batch sizing, multi-run SLAO, Reflex Web UI, and one-click GGUF export for Ollama.',
   logoBadge: 'BP',
   brandName: 'Backpropagate',
   repoUrl: 'https://github.com/mcp-tool-shop-org/backpropagate',
+  packageUrl: 'https://pypi.org/project/backpropagate/',
+  packageLabel: 'PyPI',
+  handbookUrl: 'handbook/',
+  handbookLabel: 'Handbook',
   footerText: 'MIT Licensed — built by <a href="https://mcp-tool-shop.github.io/" style="color:var(--color-muted);text-decoration:underline">MCP Tool Shop</a>',
 
   hero: {
-    badge: 'Python · PyPI',
+    badge: 'v1.10.0 · Python 3.11+ · MIT',
     headline: 'Fine-tune LLMs',
     headlineAccent: 'in 3 lines.',
     description: 'Headless LLM fine-tuning with smart defaults. Adapter and batch sizes chosen to fit your GPU, multi-run SLAO training to prevent catastrophic forgetting, and one-click GGUF export for Ollama. First-class Windows and CUDA support. Prefer not to write code? <a href="#web-ui" style="text-decoration:underline">Use it in your browser</a>.',
@@ -17,16 +21,16 @@ export const config: SiteConfig = {
     secondaryCta: { href: 'handbook/', label: 'Read the Handbook' },
     previews: [
       {
-        label: 'Quickstart',
-        code: 'pip install backpropagate[standard]\n\n# Train in 3 lines\nfrom backpropagate import Trainer\n\ntrainer = Trainer("unsloth/Qwen2.5-7B-Instruct-bnb-4bit")\ntrainer.train("my_data.jsonl", steps=100)\ntrainer.export("gguf", quantization="q4_k_m")  # Ready for Ollama',
+        label: 'Install',
+        code: 'pipx install "backpropagate[standard]"',
       },
       {
-        label: 'Multi-run SLAO',
-        code: 'from backpropagate.multi_run import MultiRunTrainer\n\nrunner = MultiRunTrainer(\n    model="unsloth/Llama-3.2-3B-Instruct-bnb-4bit",\n    num_runs=5, steps_per_run=100,\n    merge_mode="slao",\n)\nresult = runner.run("my_data.jsonl")',
+        label: 'Train CLI',
+        code: 'backprop train --data examples/quickstart.jsonl --steps 10',
       },
       {
-        label: 'Export to Ollama',
-        code: 'from backpropagate.export import export_gguf, register_with_ollama\n\nresult = export_gguf(model, tokenizer, "./output", quantization="q4_k_m")\nregister_with_ollama(result.path, model_name="my-model")',
+        label: 'Launch Web UI',
+        code: 'backprop ui --open-browser',
       },
     ],
   },
@@ -61,15 +65,17 @@ export const config: SiteConfig = {
       rows: [
         ['backpropagate', 'Core API only — minimal footprint', '—'],
         ['[unsloth]', '2× faster training, 50% less VRAM', 'unsloth'],
-        ['[ui]', 'Reflex (Radix UI) web interface', 'reflex'],
+        ['[ui]', 'Reflex (Radix UI) web interface', 'reflex, fastapi'],
         ['[validation]', 'Pydantic config validation', 'pydantic, pydantic-settings'],
         ['[export]', 'GGUF export for Ollama', 'llama-cpp-python'],
         ['[monitoring]', 'WandB + system monitoring', 'wandb, psutil'],
         ['[logging]', 'Structured logging (2026 best practices)', 'structlog'],
         ['[security]', 'JWT auth + secure token generation', 'PyJWT, cryptography'],
+        ['[fp8]', 'Experimental FP8 training (Blackwell / Hopper sm_90+)', 'torchao'],
+        ['[mlx]', 'Apple Silicon LoRA SFT rail (macOS arm64 opt-in)', 'mlx-lm'],
         ['[standard]', 'unsloth + ui (recommended)', 'unsloth, reflex'],
         ['[production]', 'unsloth + ui + validation + logging + security', 'production deployment'],
-        ['[full]', 'Everything', 'all extras'],
+        ['[full]', 'Everything (excluding macOS-only [mlx])', 'all cross-platform extras'],
       ],
     },
     {
@@ -79,11 +85,11 @@ export const config: SiteConfig = {
       cards: [
         {
           title: 'Install',
-          code: '# Recommended\npip install backpropagate[standard]\n\n# Minimal core only\npip install backpropagate\n\n# All extras\npip install backpropagate[full]\n\n# Requires: Python 3.11+ · CUDA GPU (8GB+ VRAM)',
+          code: '# Recommended isolated install\npipx install "backpropagate[standard]"\n\n# Minimal core only\npip install backpropagate\n\n# Requires: Python 3.11+ · CUDA GPU (8 GB+ VRAM)',
         },
         {
           title: 'Basic training',
-          code: 'from backpropagate import Trainer\n\n# Smart defaults — no config needed\ntrainer = Trainer("unsloth/Qwen2.5-7B-Instruct-bnb-4bit")\ntrainer.train("my_data.jsonl", steps=100)\ntrainer.save("./my-model")',
+          code: 'from backpropagate import Trainer\n\n# Smart defaults — no config needed\ntrainer = Trainer("Qwen/Qwen2.5-7B-Instruct")\ntrainer.train("examples/quickstart.jsonl", steps=10)\ntrainer.save("./my-model")',
         },
         {
           title: 'Multi-run SLAO',
@@ -125,7 +131,7 @@ export const config: SiteConfig = {
         ['A. Security', '5/8', 'SECURITY.md, trust model, no secrets/telemetry, safe_path(), output-directory denylist; the 3 SKIPs cover destructive-action / MCP rows that do not apply.'],
         ['B. Error Handling', '3/7', 'Structured exception shape (code/message/hint/cause/retryable) via ERROR_CODES registry; CLI exit codes 0/1/2/3; no raw stack traces without --verbose; run_id correlation; redacted stderr; --share+--auth gating; the 4 SKIPs cover MCP / desktop / VS Code rows that do not apply.'],
         ['C. Operator Docs', '4/7', 'README, CHANGELOG, LICENSE, --help; the 3 SKIPs cover formal log-tier / MCP / operational-complexity rows.'],
-        ['D. Shipping Hygiene', '7/9', 'verify.sh, version=tag, 5 scanners in CI, dependabot, npm publish with Sigstore provenance; the 2 SKIPs cover VS Code extension / desktop app rows.'],
+        ['D. Shipping Hygiene', '7/9', 'verify.sh, version=tag, 5 scanners in CI, dependabot, PyPI Trusted Publishing (OIDC) with provenance; the 2 SKIPs cover VS Code extension / desktop app rows.'],
         ['E. Identity', '5/6', 'Logo, translations, landing page, metadata; soft gate, does not block ship.'],
       ],
     },

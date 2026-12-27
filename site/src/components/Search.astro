@@ -1,0 +1,22 @@
+---
+import DefaultSearch from '@astrojs/starlight/components/Search.astro';
+---
+
+<DefaultSearch />
+
+<script>
+  const syncSearchLabel = () => {
+    const btn = document.querySelector('site-search button[data-open-modal]');
+    if (!btn) return;
+    const text = btn.textContent?.replace(/\s+/g, ' ').trim();
+    if (text && btn.getAttribute('aria-label') !== text) {
+      btn.setAttribute('aria-label', text);
+    }
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', syncSearchLabel, { once: true });
+  } else {
+    syncSearchLabel();
+  }
+  document.addEventListener('astro:after-swap', syncSearchLabel);
+</script>

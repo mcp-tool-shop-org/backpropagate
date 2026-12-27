@@ -1,15 +1,9 @@
 ---
 title: Getting Started
-description: Install Backpropagate and train your first model.
+description: Install Backpropagate v1.10.0, verify your GPU environment, and train your first model.
 sidebar:
   order: 1
 ---
-
-## Prerequisites
-
-- Python 3.11+
-- An NVIDIA GPU with CUDA. 8 GB trains the 1B to 3B presets, 16 GB a 7B, 32 GB up to 32B with QLoRA.
-- PyTorch 2.0+
 
 ## Installation
 
@@ -36,9 +30,25 @@ The `[standard]` extra is the right default for most operators — Unsloth (2× 
 | `[monitoring]` | WandB + system monitoring |
 | `[logging]` | Structured logging via structlog |
 | `[security]` | JWT auth + token generation |
+| `[fp8]` | Experimental FP8 training via `torchao` (Blackwell / Hopper `sm_90+`) |
+| `[mlx]` | Apple Silicon LoRA SFT rail via `mlx-lm` (macOS `arm64` opt-in) |
 | `[standard]` | unsloth + ui (recommended default) |
 | `[production]` | unsloth + ui + validation + logging + security |
-| `[full]` | Everything |
+| `[full]` | Everything (excluding macOS-only `[mlx]`) |
+
+## Verify your setup
+
+```bash
+backprop info
+```
+
+This prints your Python version, PyTorch version, CUDA status, GPU name and VRAM, which optional features are installed, and current configuration defaults. Run it before your first training to confirm everything is working.
+
+## Prerequisites
+
+- **Python 3.11+** and **PyTorch 2.0+**
+- **NVIDIA GPU with CUDA:** 8 GB trains the 1B to 3B presets, 16 GB a 7B, and 32 GB up to 32B with QLoRA (experimental `[fp8]` targets Hopper/Blackwell `sm_90+`).
+- **Apple Silicon (optional):** macOS `arm64` machines can opt into the `[mlx]` extra (`pip install "backpropagate[mlx]"`) for local `mlx-lm` LoRA training.
 
 ## Train in 3 lines
 
@@ -60,14 +70,6 @@ backprop export ./output/lora --format gguf --quantization q4_k_m --ollama --oll
 ```
 
 See [CLI reference](/backpropagate/handbook/cli-reference/) for every flag.
-
-## Verify your setup
-
-```bash
-backprop info
-```
-
-This prints your Python version, PyTorch version, CUDA status, GPU name and VRAM, which optional features are installed, and current configuration defaults. Run it before your first training to confirm everything is working.
 
 ## Shell completion (v1.3)
 

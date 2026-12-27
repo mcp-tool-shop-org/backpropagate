@@ -10,11 +10,15 @@ export default defineConfig({
   integrations: [
     starlight({
       title: 'Backpropagate',
-      description: 'Backpropagate handbook',
+      description: 'Backpropagate handbook — headless LLM fine-tuning, Web UI, VRAM estimator, and GGUF export',
       social: [
         { icon: 'github', label: 'GitHub', href: 'https://github.com/mcp-tool-shop-org/backpropagate' },
       ],
+      components: {
+        Search: './src/components/Search.astro',
+      },
       sidebar: [
+        { label: '← Backpropagate Home', link: '/' },
         {
           label: 'Handbook',
           // Wave 6a.0 (v1.4): starlight 0.39 removed top-level `autogenerate`

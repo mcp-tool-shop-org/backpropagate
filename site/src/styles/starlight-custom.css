@@ -1,17 +1,253 @@
-/* Align Starlight with @mcptoolshop/site-theme dark palette */
-:root {
+/* Align Starlight with @mcptoolshop/site-theme Obsidian & Pine Emerald palette.
+ * Scoped to dark & light selectors so Starlight Light mode keeps full WCAG 2.1 AA parity. */
+
+:root,
+:root[data-theme='dark'] {
   --sl-color-accent-low: #022c22;
   --sl-color-accent: #34d399;
   --sl-color-accent-high: #6ee7b7;
   --sl-color-bg-nav: #09090b;
   --sl-color-bg-sidebar: #09090b;
   --sl-color-bg: #09090b;
+  --sl-color-bg-inline-code: #16161a;
   --sl-color-black: #09090b;
   --sl-color-hairline-light: #27272a;
   --sl-color-hairline: #27272a;
   --sl-color-gray-6: #18181b;
   --sl-color-gray-5: #27272a;
+  --sl-color-gray-3: #a1a1aa;
   --sl-color-white: #fafafa;
   --sl-color-text: #e4e4e7;
   --sl-color-text-accent: #6ee7b7;
+  --sl-color-text-invert: #09090b;
+
+  --ec-codeBg: #16161a;
+  --ec-frm-edBg: #16161a;
+  --ec-frm-trmBg: #16161a;
+  --ec-frm-edTabBarBg: #18181b;
+  --ec-frm-trmTtbBg: #18181b;
+  --ec-brdCol: #27272a;
+  --ec-frm-edTabBarBrdBtmCol: #27272a;
+  --ec-frm-trmTtbBrdBtmCol: #27272a;
+
+  --bp-card-bg: #111114;
+  --bp-card-border: #27272a;
+  --bp-control-border: #71717a;
+  --bp-pill-bg: #022c22;
+  --bp-pill-border: #065f46;
+  --bp-pill-text: #6ee7b7;
+  --bp-btn-primary-bg: #fafafa;
+  --bp-btn-primary-fg: #09090b;
+  --bp-btn-secondary-bg: #111114;
+  --bp-btn-secondary-fg: #fafafa;
+  --bp-btn-secondary-border: #3f3f46;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #d1fae5;
+  --sl-color-accent: #047857;
+  --sl-color-accent-high: #065f46;
+  --sl-color-bg-nav: #f4f4f5;
+  --sl-color-bg-sidebar: #f4f4f5;
+  --sl-color-bg: #ffffff;
+  --sl-color-bg-inline-code: #f4f4f5;
+  --sl-color-black: #ffffff;
+  --sl-color-hairline-light: #e4e4e7;
+  --sl-color-hairline: #d4d4d8;
+  --sl-color-gray-6: #f4f4f5;
+  --sl-color-gray-5: #e4e4e7;
+  --sl-color-gray-3: #52525b;
+  --sl-color-white: #09090b;
+  --sl-color-text: #27272a;
+  --sl-color-text-accent: #047857;
+  --sl-color-text-invert: #ffffff;
+
+  --ec-codeBg: #f4f4f5;
+  --ec-frm-edBg: #f4f4f5;
+  --ec-frm-trmBg: #f4f4f5;
+  --ec-frm-edTabBarBg: #e4e4e7;
+  --ec-frm-trmTtbBg: #e4e4e7;
+  --ec-brdCol: #d4d4d8;
+  --ec-frm-edTabBarBrdBtmCol: #d4d4d8;
+  --ec-frm-trmTtbBrdBtmCol: #d4d4d8;
+
+  --bp-card-bg: #f4f4f5;
+  --bp-card-border: #d4d4d8;
+  --bp-control-border: #52525b;
+  --bp-pill-bg: #d1fae5;
+  --bp-pill-border: #047857;
+  --bp-pill-text: #065f46;
+  --bp-btn-primary-bg: #09090b;
+  --bp-btn-primary-fg: #ffffff;
+  --bp-btn-secondary-bg: #ffffff;
+  --bp-btn-secondary-fg: #09090b;
+  --bp-btn-secondary-border: #52525b;
+}
+
+/* Always-visible Search & Expressive Code Copy control borders (>= 3:1 SC 1.4.11) */
+site-search button[data-open-modal] {
+  border-color: var(--bp-control-border) !important;
+}
+
+.expressive-code .copy button {
+  opacity: 1 !important;
+  border: 1px solid var(--bp-control-border) !important;
+}
+
+/* Prevent horizontal clipping on long comments and CLI lines */
+.expressive-code pre,
+.expressive-code pre code,
+.expressive-code .ec-line .code,
+.sl-markdown-content pre {
+  white-space: pre-wrap !important;
+  overflow-wrap: anywhere !important;
+}
+
+.sl-markdown-content th {
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+@media (max-width: 640px) {
+  .sl-markdown-content th {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+}
+
+/* Above-the-fold Handbook CTA strip */
+.bp-cta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 1.25rem;
+  margin-bottom: 1.75rem;
+}
+
+.bp-cta-row a {
+  margin-top: 0 !important;
+  text-decoration: none;
+  font-weight: 600;
+  font-size: 0.9375rem;
+  line-height: 1.2;
+}
+
+.bp-cta-primary {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.625rem 1.125rem;
+  border-radius: 0.5rem;
+  background-color: var(--bp-btn-primary-bg);
+  color: var(--bp-btn-primary-fg) !important;
+}
+
+.bp-cta-secondary {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.625rem 1.125rem;
+  border-radius: 0.5rem;
+  background-color: var(--bp-btn-secondary-bg);
+  color: var(--bp-btn-secondary-fg) !important;
+  border: 1px solid var(--bp-btn-secondary-border);
+}
+
+.bp-cta-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.5rem 0.25rem;
+  color: var(--sl-color-text-accent) !important;
+  text-decoration: underline !important;
+  text-underline-offset: 0.25rem;
+}
+
+/* Symmetrical 2x2 grouped chapter directory (clears Starlight sibling top-margin) */
+.bp-dir-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin-top: 1.25rem;
+  margin-bottom: 1.75rem;
+}
+
+.bp-dir-grid > .bp-dir-card {
+  margin-top: 0 !important;
+  padding: 1.125rem 1.25rem;
+  border-radius: 0.75rem;
+  background-color: var(--bp-card-bg);
+  border: 1px solid var(--bp-card-border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.bp-dir-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0 !important;
+}
+
+.bp-dir-head h3 {
+  margin: 0 !important;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--sl-color-white);
+}
+
+.bp-dir-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1875rem 0.5rem;
+  border-radius: 9999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  background-color: var(--bp-pill-bg);
+  border: 1px solid var(--bp-pill-border);
+  color: var(--bp-pill-text);
+}
+
+.bp-dir-list {
+  list-style: none;
+  margin: 0 !important;
+  padding: 0 !important;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.bp-dir-list li {
+  margin: 0 !important;
+  font-size: 0.885rem;
+  line-height: 1.45;
+  color: var(--sl-color-text);
+}
+
+.bp-dir-list a {
+  font-weight: 600;
+  color: var(--sl-color-text-accent);
+  text-decoration: none;
+}
+
+.bp-dir-list a:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 768px) {
+  .bp-dir-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

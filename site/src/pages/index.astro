@@ -11,11 +11,12 @@ import { Image } from 'astro:assets';
 import { config } from '../site-config';
 import webUiShot from '../assets/web-ui/training.png';
 
-// The web UI section sits right under the hero; it is the one section with a
-// picture, so it is written here and not in site-config's typed section list.
 const nav = [
   { href: '#web-ui', label: 'Web UI' },
-  ...config.sections.map(s => ({ href: `#${s.id}`, label: s.title })),
+  { href: '#features', label: 'Features' },
+  { href: '#install', label: 'Install' },
+  { href: '#get-started', label: 'Get started' },
+  { href: '#scorecard', label: 'Scorecard' },
 ];
 ---
 
@@ -25,7 +26,10 @@ const nav = [
   logoBadge={config.logoBadge}
   brandName={config.brandName}
   repoUrl={config.repoUrl}
-  npmUrl={config.npmUrl}
+  packageUrl={config.packageUrl}
+  packageLabel={config.packageLabel}
+  handbookUrl={config.handbookUrl}
+  handbookLabel={config.handbookLabel}
   footerText={config.footerText}
   nav={nav}
 >
@@ -48,15 +52,31 @@ const nav = [
         class="block w-full"
       />
     </a>
-    <div class="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center">
-      <a
-        href="handbook/web-ui/"
-        class="inline-flex items-center justify-center rounded-xl bg-action px-5 py-3 text-sm font-medium text-action-text hover:bg-action-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-      >
-        Take the tour
-      </a>
+    <div class="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div class="flex flex-wrap items-center gap-3">
+        <a
+          href="handbook/web-ui/"
+          class="inline-flex items-center justify-center rounded-xl bg-action px-5 py-3 text-sm font-medium text-action-text hover:bg-action-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+        >
+          Take the tour
+        </a>
+        <div
+          data-copy-card
+          class="inline-flex items-center gap-2 rounded-xl border border-edge bg-surface-raised px-3.5 py-2 font-mono text-xs text-body"
+        >
+          <code>backprop ui --open-browser</code>
+          <button
+            type="button"
+            data-site-theme-copy="backprop ui --open-browser"
+            aria-label="Copy backprop ui --open-browser"
+            class="rounded-md border border-zinc-500 px-2 py-0.5 font-sans text-xs font-medium text-heading hover:border-zinc-300"
+          >
+            Copy
+          </button>
+        </div>
+      </div>
       <p class="text-sm text-dim">
-        <code>pip install "backpropagate[standard]"</code>, then <code>backprop ui --open-browser</code>. It runs on your computer; your data stays there.
+        Runs locally after <code>pipx install "backpropagate[standard]"</code>; your data stays on your machine.
       </p>
     </div>
   </Section>

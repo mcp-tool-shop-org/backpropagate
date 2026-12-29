@@ -1,14 +1,16 @@
 # backpropagate: how it works
 
-Mapped at 2026-12-07 from commit 60bc34a by Atlas 1.28.0.
+Mapped at 2026-12-29 from commit a006b88 by Atlas 1.28.0.
 
 ## What this is
 
-13 parts, mostly Python (273 files), shell (11), Astro (2), CSS (2), JavaScript (2) and TypeScript (2). Work enters through 13 doors; the busiest is CI, which reaches 6 parts. It publishes to npm and PyPI, and a container image. It deploys a site to GitHub Pages. People run backprop and backpropagate.
+14 parts, mostly Python (277 files), shell (11), Astro (3), JavaScript (3), CSS (2) and TypeScript (2). Work enters through 13 doors; the busiest is CI, which reaches 7 parts. It publishes to npm and PyPI, and a container image. It deploys a site to GitHub Pages. People run backprop and backpropagate.
 
-## What changed since 2026-12-07 (232939f)
+## What changed since 2026-12-07 (60bc34a)
 
-Nothing structural changed since 2026-12-07; 1 file removed and 1 changed content.
+- tests now imports docker.
+- docker is a new part, drawn from `docker/**`.
+- 8 files added, 1 given a part and 51 changed content, across 7 parts.
 
 ## What comes in
 
@@ -28,7 +30,7 @@ Nothing structural changed since 2026-12-07; 1 file removed and 1 changed conten
 
 ## What happens through CI
 
-1. The workflow runs backpropagate/cli.py in backpropagate, verify.sh in the repository root, scripts/ci_install_locked.sh in scripts and tests/ in tests; it checks backpropagate/ in backpropagate and requirements/build-backend.txt and requirements/uv.txt in requirements; it packs 4 files in the repository root and docker/fetch_bun.py into an image.
+1. The workflow runs backpropagate/cli.py in backpropagate, verify.sh in the repository root, scripts/ci_install_locked.sh in scripts and tests/ in tests; it checks backpropagate/ in backpropagate and requirements/build-backend.txt and requirements/uv.txt in requirements; it packs docker/fetch_bun.py in docker and 4 files in the repository root into an image.
    1. Inside backpropagate/cli.py, `main` does, in order: `logging_config.py` (5 steps).
 2. That reaches fuzz (6 files).
 3. It uploads coverage to Codecov.
@@ -69,21 +71,21 @@ CI writes nothing this map can see.
 - **backpropagate** is imported by 2 parts (fuzz, scripts), and by 1 more only from tests; it sits on the path of 6 doors.
 - **scripts** is imported only from tests, by 1 part (tests), and sits on the path of 5 doors.
 - **the repository root** is imported by no other part and sits on the path of 3 doors.
+- **docker** is imported only from tests, by 1 part (tests), and sits on the path of 2 doors.
 - **requirements** is imported by no other part and sits on the path of 2 doors.
 - **fuzz** is imported only from tests, by 1 part (tests), and sits on the path of 1 door.
 - **CITATION.cff** is written by scripts and read by scripts; a hand edit reaches every reader.
 
 ## What tends to change together
 
-- **backpropagate/ui_app/pages/models.py** and **backpropagate/ui_app/pages/train.py** changed together in 4 of 6 commits, inside the backpropagate part.
-- **backpropagate/ui_app/pages/export.py** and **backpropagate/ui_app/pages/models.py** changed together in 4 of 7 commits, inside the backpropagate part.
-- **backpropagate/ui_app/pages/models.py** and **backpropagate/ui_app/pages/run_detail.py** changed together in 4 of 7 commits, inside the backpropagate part.
-- **backpropagate/ui_app/pages/run_detail.py** and **backpropagate/ui_app/pages/train.py** changed together in 4 of 7 commits, inside the backpropagate part.
-- **backpropagate/ui_app/pages/train.py** and **tests/test_ui_cov_pages.py** changed together in 4 of 7 commits, and the tests part imports the backpropagate part.
+- **tests/test_ui_cov_state_forms.py** and **tests/test_ui_states.py** changed together in 6 of 9 commits, inside the tests part.
+- **tests/test_ui_cov_pages.py** and **tests/test_ui_states.py** changed together in 5 of 8 commits, inside the tests part.
 
-Confidence is low: fewer than 20 source files reach 10 revisions in the window.
+1 file changed together with its own test, as expected.
 
-Window: 180 days; a pair counts from 3 shared commits, since 5 source files reach 10 revisions; the floor rises to 10 when 25 do.
+Confidence is low: fewer than 25 source files reach 10 revisions in the window.
+
+Window: 180 days; a pair counts from 3 shared commits, since 4 source files reach 10 revisions; the floor rises to 10 when 25 do.
 
 ## What no test touches
 
@@ -100,6 +102,7 @@ No two parts export a helper that looks alike.
 ## Generated, never hand-edited
 
 - **CITATION.cff** is written by scripts/prep_release.sh.
+- **docker/** is written by mcp-tool-shop-bot[bot], which added every file in it.
 
 ## Hand-authored
 
@@ -115,15 +118,14 @@ Read those in order to follow one pull request end to end.
 
 - 56 import sites name a declared dependency that shares its name with a local module (datasets); they are read as the dependency, which is not in this repository.
 - 16 imports could not be resolved: `backpropagate/trainer.py` imports a path built at run time; `tests/test_fp8_smoke.py` imports a path built at run time; `tests/test_full_ft_offload_smoke.py` imports a path built at run time; and 13 more.
-- 13 writes and 19 reads use paths built at run time and are not named here.
-- 50 writes and 107 reads go to a path their caller passes, not to this repository.
+- 13 writes and 20 reads use paths built at run time and are not named here.
+- 57 writes and 112 reads go to a path their caller passes, not to this repository.
 - 5 writes and 4 reads go to the home directory (.backpropagate/, .cache/ and AppData/), not to this repository.
 - 4 writes go to a temporary directory, not to this repository.
 - 2 reads go to the directory the command is run in, not to this repository.
 - 1 write goes to the home directory (AppData/, Library/ and backpropagate/) or a path its caller passes, not to this repository.
 - 1 write goes to a temporary directory or a path its caller passes, not to this repository.
 - There is a compose.yaml that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.
-- 1 file belongs to no part: docker/fetch_bun.py.
-- Statistics confidence is low: fewer than 20 source files reach 10 revisions in the window.
+- Statistics confidence is low: fewer than 25 source files reach 10 revisions in the window.
 
 Regenerate with `npx --yes @dogfood-lab/atlas map`.

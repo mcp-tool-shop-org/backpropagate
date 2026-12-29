@@ -166,5 +166,6 @@ def BpErrorCallout(
         ),
         color_scheme="red",
         variant="surface",
+        role="alert",
         size="2",
     )

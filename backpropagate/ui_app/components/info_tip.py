@@ -1,20 +1,20 @@
 """``info_tip`` — the small "i" next to a label that explains it.
 
 The web UI is for people who are curious, not only for people who already
-know what a LoRA rank is. Every area carries one of these: hover it, or
-focus it with the keyboard, and a card says what the thing is, what changing
+know what a LoRA rank is. Every area carries one of these: activate it with a pointer
+or the keyboard, and a card says what the thing is, what changing
 it does and where to start (the words live in ``help_text.TIPS``).
 
 How it behaves:
 
 * The trigger is a real ``<button>``, so it is in the Tab order and has a
   focus ring. Its accessible name is "About <title>".
-* The card opens on hover and on keyboard focus (Radix HoverCard) and is
+* The card opens on activation (Radix Popover), closes with Escape and is
   positioned by Radix, so it flips away from the window edge.
 * The same words are always in the page as a visually hidden description of
   the button (``aria-describedby``), so a screen reader reads the tip when
   the button is focused, whether or not the card is drawn.
-* Clicking the button does nothing else: it never submits or toggles.
+* The button never submits the surrounding form.
 """
 
 from __future__ import annotations
@@ -83,8 +83,8 @@ def info_tip(key: str, *, side: str = "bottom") -> rx.Component:
     t = tip(key)
     desc_id = f"bp-tip-{key.replace('_', '-')}"
     return rx.fragment(
-        rx.hover_card.root(
-            rx.hover_card.trigger(
+        rx.popover.root(
+            rx.popover.trigger(
                 rx.el.button(
                     rx.html(_GLYPH),
                     type="button",
@@ -94,7 +94,7 @@ def info_tip(key: str, *, side: str = "bottom") -> rx.Component:
                     custom_attrs={"data-tip": key},
                 ),
             ),
-            rx.hover_card.content(
+            rx.popover.content(
                 _card(t),
                 side=side,
                 align="start",
@@ -102,8 +102,6 @@ def info_tip(key: str, *, side: str = "bottom") -> rx.Component:
                 class_name="bp-tip-card",
                 style={"max_width": "340px"},
             ),
-            open_delay=120,
-            close_delay=140,
         ),
         rx.el.span(t.text, id=desc_id, class_name="bp-visually-hidden"),
     )

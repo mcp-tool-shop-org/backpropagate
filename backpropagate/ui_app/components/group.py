@@ -33,8 +33,9 @@ def _eyebrow(title: str) -> rx.Component:
 
 def _section_title(title: str) -> rx.Component:
     """The 16px semibold section title (ui-v2 P1 redesign type scale)."""
-    return rx.text(
+    return rx.heading(
         title,
+        as_="h2",
         size="3",
         weight="medium",
         style={

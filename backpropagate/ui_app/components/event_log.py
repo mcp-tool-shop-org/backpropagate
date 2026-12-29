@@ -39,6 +39,7 @@ def _row_static(entry: dict) -> rx.Component:
     level = entry.get("level", "info")
     color = _LEVEL_COLOR.get(level, "var(--bp-text-2)")
     return rx.flex(
+        rx.text(level, size="1", weight="medium"),
         rx.text(
             entry.get("t", ""),
             size="1",
@@ -82,6 +83,7 @@ def _row_var(entry) -> rx.Component:
     so the runtime can swap dots without re-rendering the whole row.
     """
     return rx.flex(
+        rx.text(entry["level"], size="1", weight="medium"),
         rx.text(
             entry["t"],
             size="1",
@@ -195,6 +197,7 @@ def BpEventLog(
         _empty(),
         rx.vstack(
             rx.foreach(events[-max_n:], _row_var),
+            role="log", aria_label="Training events", aria_live="polite",
             align="start",
             gap="var(--space-1)",
             width="100%",

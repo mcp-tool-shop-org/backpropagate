@@ -40,6 +40,10 @@ boundaries:
     globs:
       - "*"
     role: docs
+  - name: docker
+    globs:
+      - docker/**
+    role: code
   - name: scripts
     globs:
       - scripts/**

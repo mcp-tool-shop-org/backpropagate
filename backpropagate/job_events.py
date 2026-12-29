@@ -230,6 +230,7 @@ class UiFileEventCallback(_BASE):  # type: ignore[misc, valid-type]
         self.run_dir = Path(run_dir)
         self.writer = writer if writer is not None else JobEventWriter(self.run_dir)
         self._gpu_poll_s = float(gpu_poll_s)
+        self._probe: threading.Thread | None = None
         self._last_gpu_poll = 0.0
         self._last_temp_c: float | None = None
         self._last_sys_used_gib: float | None = None
@@ -266,6 +267,19 @@ class UiFileEventCallback(_BASE):  # type: ignore[misc, valid-type]
 
     # ---- GPU snapshot --------------------------------------------------------
 
+    def _sample_device(self) -> None:
+        """One outstanding driver query at most. Training uses the last sample."""
+        try:
+            from .gpu_safety import get_system_gpu_readings
+
+            readings = get_system_gpu_readings()
+            if readings is not None:
+                self._last_temp_c = readings.temperature_c
+                self._last_sys_used_gib = readings.memory_used_gib
+                self._last_sys_total_gib = readings.memory_total_gib
+        except Exception:  # noqa: BLE001 — optional telemetry
+            self._last_temp_c = None
+
     def _gpu_fields(self) -> dict[str, Any]:
         fields: dict[str, Any] = {
             "vram_alloc_gib": None,
@@ -284,22 +298,13 @@ class UiFileEventCallback(_BASE):  # type: ignore[misc, valid-type]
         except Exception:  # noqa: BLE001  # nosec B110 — telemetry must never kill training
             pass
         now = time.time()
-        if now - self._last_gpu_poll >= self._gpu_poll_s:
+        if now - self._last_gpu_poll >= self._gpu_poll_s and not (self._probe and self._probe.is_alive()):
             self._last_gpu_poll = now
             try:
-                from .gpu_safety import get_system_gpu_readings
-
-                # DEVICE-WIDE readings (temp + whole-card VRAM) via pynvml →
-                # nvidia-smi. pynvml is not a hard dep, which is exactly why
-                # temp_c used to stay null; the nvidia-smi fallback is the
-                # path that actually works on a stock install.
-                readings = get_system_gpu_readings()
-                if readings is not None:
-                    self._last_temp_c = readings.temperature_c
-                    self._last_sys_used_gib = readings.memory_used_gib
-                    self._last_sys_total_gib = readings.memory_total_gib
-            except Exception:  # noqa: BLE001 — temperature is optional telemetry
-                self._last_temp_c = None
+                self._probe = threading.Thread(target=self._sample_device, daemon=True)
+                self._probe.start()
+            except RuntimeError:
+                self._probe = None
         fields["temp_c"] = self._last_temp_c
         fields["vram_device_used_gib"] = self._last_sys_used_gib
         fields["vram_device_total_gib"] = self._last_sys_total_gib

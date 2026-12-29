@@ -17,6 +17,12 @@ from ..chrome import BpFooter, BpHeader, BpLeftNav, BpSideRail
 CONTENT_MAX_WIDTH = "1320px"
 
 
+def table_row(*cells: rx.Component, header: bool = False, **props: Any) -> rx.Component:
+    """Keep the visual grid while exposing rows and cells to assistive technology."""
+    role = "columnheader" if header else "cell"
+    return rx.grid(*(rx.box(cell, role=role, min_width="0") for cell in cells), role="row", **props)
+
+
 def page_title(title: str, description: Any = None, info: str | None = None) -> rx.Component:
     from .info_tip import with_tip
 
@@ -65,6 +71,7 @@ def bp_page(
             rx.flex(
                 page_title(title, description, info),
                 *body,
+                role="main", id="bp-content", tab_index=-1,
                 direction="column",
                 gap="var(--space-6)",
                 padding=rx.breakpoints(initial="var(--space-4)", md="var(--space-6)", xl="var(--space-7)"),
@@ -82,6 +89,7 @@ def bp_page(
     if rail:
         row.append(BpSideRail())
     return rx.flex(
+        rx.el.a("Skip to main content", href="#bp-content", class_name="bp-skip"),
         BpHeader(),
         rx.flex(
             *row,

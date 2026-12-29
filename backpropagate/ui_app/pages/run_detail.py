@@ -38,6 +38,7 @@ from backpropagate.ui_state import RunDetailState
 from ..chrome import BpFooter, BpHeader, BpLeftNav, BpSideRail
 from ..components.error_callout import BpErrorCallout
 from ..components.loss_chart import BpLossChart
+from ..components.page import table_row
 
 
 def _label(text: str) -> rx.Component:
@@ -73,6 +74,7 @@ def _metadata_header() -> rx.Component:
         rx.flex(
             rx.heading(
                 "Run " + RunDetailState.current_run_id,
+                as_="h1",
                 size="7",
                 style={
                     "color": "var(--bp-text)",
@@ -158,9 +160,10 @@ def _hyperparam_table() -> rx.Component:
                 style={"color": "var(--bp-muted)"},
             ),
             rx.flex(
-                rx.grid(
+                table_row(
                     rx.text("Key", style=eyebrow),
                     rx.text("Value", style=eyebrow),
+                    header=True,
                     columns="200px 1fr",
                     gap="var(--space-3)",
                     width="100%",
@@ -170,7 +173,7 @@ def _hyperparam_table() -> rx.Component:
                 ),
                 rx.foreach(
                     RunDetailState.hyperparameters,
-                    lambda row: rx.grid(
+                    lambda row: table_row(
                         rx.text(
                             row["key"],
                             size="2",
@@ -199,6 +202,7 @@ def _hyperparam_table() -> rx.Component:
                         style={"border_bottom": "1px solid var(--bp-border)"},
                     ),
                 ),
+                role="table", aria_label="Hyperparameters",
                 direction="column",
                 width="100%",
             ),
@@ -272,10 +276,11 @@ def _checkpoint_list() -> rx.Component:
                 style={"color": "var(--bp-muted)"},
             ),
             rx.flex(
-                rx.grid(
+                table_row(
                     rx.text("Name", style=eyebrow),
                     rx.text("Size", style=eyebrow),
                     rx.text("Modified", style=eyebrow),
+                    header=True,
                     columns="2fr 100px 200px",
                     gap="var(--space-3)",
                     width="100%",
@@ -285,7 +290,7 @@ def _checkpoint_list() -> rx.Component:
                 ),
                 rx.foreach(
                     RunDetailState.checkpoints,
-                    lambda cp: rx.grid(
+                    lambda cp: table_row(
                         rx.text(
                             cp["name"],
                             size="2",
@@ -322,6 +327,7 @@ def _checkpoint_list() -> rx.Component:
                         style={"border_bottom": "1px solid var(--bp-border)"},
                     ),
                 ),
+                role="table", aria_label="Checkpoints",
                 direction="column",
                 width="100%",
             ),
@@ -435,7 +441,7 @@ def _action_panel() -> rx.Component:
                     on_change=RunDetailState.set_diff_other_run_id,
                     size="2",
                     style={"flex_grow": "1", "min_width": "0"},
-                    aria_label="Comparison run id for diff (full or prefix)",
+                    aria_label="Diff against another run (full or prefix)",
                 ),
                 rx.button(
                     "Compare",
@@ -448,7 +454,7 @@ def _action_panel() -> rx.Component:
                     # operator can't queue a Compare on top of a running
                     # diff / replay / export / delete.
                     disabled=RunDetailState.action_in_flight != "",
-                    aria_label="Diff this run against the comparison run id",
+                    aria_label="Compare runs",
                 ),
                 direction="row",
                 gap="var(--space-2)",
@@ -470,7 +476,7 @@ def _action_panel() -> rx.Component:
                 # the action buttons while ANY shell-out is in flight so a
                 # second click can't queue an overlapping subprocess.
                 disabled=RunDetailState.action_in_flight != "",
-                aria_label="Dry-run a replay of this run via the CLI",
+                aria_label="Replay (dry-run)",
             ),
             rx.cond(
                 RunDetailState.can_export_model,
@@ -501,7 +507,7 @@ def _action_panel() -> rx.Component:
                 color_scheme="red",
                 size="2",
                 disabled=RunDetailState.action_in_flight != "",
-                aria_label="Delete this run from history via the CLI",
+                aria_label="Delete run from history",
             ),
             direction="row",
             gap="var(--space-2)",
@@ -678,6 +684,7 @@ def _was_deleted() -> rx.Component:
 def run_detail_page() -> rx.Component:
     """The ``/runs/[rid]`` route."""
     return rx.flex(
+        rx.el.a("Skip to main content", href="#bp-content", class_name="bp-skip"),
         BpHeader(),
         rx.flex(
             BpLeftNav(active="runs"),
@@ -744,6 +751,7 @@ def run_detail_page() -> rx.Component:
                     width="100%",
                     on_mount=RunDetailState.load_run,
                 ),
+                role="main", id="bp-content", tab_index=-1,
                 flex_grow="1",
                 style={"height": "100%"},
                 type="auto",

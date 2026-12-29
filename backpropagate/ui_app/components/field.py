@@ -56,11 +56,19 @@ def bp_field(
     ``info`` is a ``help_text.TIPS`` key: the label then carries an "i" that
     explains the field.
     """
+    from uuid import uuid4
+
     from .info_tip import with_tip
 
-    children = [with_tip(bp_label(label), info), control]
+    ident = f"bp-field-{uuid4().hex}"
+    caption = bp_label(label)
+    caption.id = ident
+    control.custom_attrs["aria-labelledby"] = ident
+    children = [with_tip(caption, info), control]
     if error_var is not None:
-        children.append(bp_err_text(error_var))
+        control.custom_attrs["aria-describedby"] = ident + "-error"
+        control.custom_attrs["aria-invalid"] = error_var != ""
+        children.append(rx.box(bp_err_text(error_var), id=ident + "-error", aria_live="polite"))
     return rx.flex(*children, direction="column", gap="var(--space-1)", width="100%")
 
 

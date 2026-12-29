@@ -27,6 +27,7 @@ from backpropagate.ui_state import ModelsState
 from ..chrome import BpFooter, BpHeader, BpLeftNav, BpSideRail
 from ..components.error_callout import BpErrorCallout
 from ..components.info_tip import with_tip
+from ..components.page import table_row
 
 
 def _eyebrow_style() -> dict:
@@ -106,11 +107,12 @@ def _filter_bar() -> rx.Component:
 
 
 def _table_header() -> rx.Component:
-    return rx.grid(
+    return table_row(
         rx.text("Model", style=_eyebrow_style()),
         rx.text("Size", style=_eyebrow_style()),
         rx.text("Last modified", style=_eyebrow_style()),
         rx.text("", style=_eyebrow_style()),  # action column
+        header=True,
         columns="1.8fr 100px 200px 100px",
         gap="var(--space-3)",
         width="100%",
@@ -134,7 +136,7 @@ def _model_row(row) -> rx.Component:
     "not found" once the first rmtree completes. The state handler carries the
     same guard, so correctness doesn't depend on the UI debounce alone.
     """
-    return rx.grid(
+    return table_row(
         rx.text(
             row["name"],
             size="2",
@@ -167,7 +169,7 @@ def _model_row(row) -> rx.Component:
                     variant="ghost",
                     color_scheme="red",
                     size="1",
-                    aria_label="Delete this cached model from disk",
+                    aria_label=f"Delete {row['name']} from disk",
                 ),
             ),
             rx.alert_dialog.content(
@@ -253,6 +255,7 @@ def _error_callout() -> rx.Component:
 def models_page() -> rx.Component:
     """The ``/models`` route."""
     return rx.flex(
+        rx.el.a("Skip to main content", href="#bp-content", class_name="bp-skip"),
         BpHeader(),
         rx.flex(
             BpLeftNav(active="models"),
@@ -262,6 +265,7 @@ def models_page() -> rx.Component:
                         with_tip(
                             rx.heading(
                                 "Local models",
+                                as_="h1",
                                 size="7",
                                 style={
                                     "color": "var(--bp-text)",
@@ -325,6 +329,7 @@ def models_page() -> rx.Component:
                             rx.flex(
                                 _table_header(),
                                 rx.foreach(ModelsState.models, _model_row),
+                                role="table", aria_label="Models",
                                 direction="column",
                                 width="100%",
                                 style={
@@ -358,6 +363,7 @@ def models_page() -> rx.Component:
                     width="100%",
                     on_mount=ModelsState.load_models,
                 ),
+                role="main", id="bp-content", tab_index=-1,
                 flex_grow="1",
                 style={"height": "100%"},
                 type="auto",

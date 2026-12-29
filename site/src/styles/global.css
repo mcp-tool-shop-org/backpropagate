@@ -42,3 +42,13 @@ table th {
     scroll-behavior: auto !important;
   }
 }
+
+:root :focus-visible { outline: 3px solid var(--focus-ring, #fde047); outline-offset: 2px; }
+button, [role="button"], nav a, footer a, .social-icons a {
+  min-width: 24px; min-height: 24px;
+}
+nav a, footer a { display: inline-flex; align-items: center; }
+.grid > *, main { min-width: 0; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0s !important; transition-duration: 0s !important; }
+}

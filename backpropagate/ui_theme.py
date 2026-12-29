@@ -87,19 +87,19 @@ THEME_TOKENS: dict[str, str] = {
     "--bp-surface":   "#20262E",
     "--bp-surface-2": "#2A313B",
     "--bp-surface-3": "#343D49",
-    "--bp-border":    "#424D5C",
-    "--bp-border-2":  "#515D6E",
+    "--bp-border":    "#91A3B6",
+    "--bp-border-2":  "#A7BBCE",
     # text
     "--bp-text":      "#ECF1F5",
     "--bp-text-2":    "#C7D1D9",
-    "--bp-muted":     "#8DA0AD",   # refined: lifted from #78909C for AA at 14px
-    "--bp-muted-2":   "#8B9BA7",   # ui-v2 P3: AA (4.6:1) on surface-2; was 3.5:1
+    "--bp-muted":     "#C1CFDB",   # refined: lifted from #78909C for AA at 14px
+    "--bp-muted-2":   "#B9CBD9",   # ui-v2 P3: AA (4.6:1) on surface-2; was 3.5:1
     # accents
-    "--bp-teal":      "#7EC8C8",   # primary
+    "--bp-teal":      "#9EE6E6",   # primary
     "--bp-blue":      "#A8C5E2",   # secondary (HF download events)
     "--bp-seafoam":   "#98D4BB",   # success / OK
     "--bp-amber":     "#E8C28B",   # warn (recovered, not erroring)
-    "--bp-peach":     "#E8A88B",   # error code identifiers (BackpropError · E_*)
+    "--bp-peach":     "#FFC4AB",   # error code identifiers (BackpropError · E_*)
     # type
     "--bp-sans": '"Geist", ui-sans-serif, system-ui, -apple-system, sans-serif',
     "--bp-mono": '"Geist Mono", ui-monospace, "SF Mono", Menlo, monospace',
@@ -146,19 +146,19 @@ LIGHT_TOKENS: dict[str, str] = {
     "--bp-surface":   "#FFFFFF",
     "--bp-surface-2": "#F0F3F6",
     "--bp-surface-3": "#E4EAEF",
-    "--bp-border":    "#C3CDD6",
-    "--bp-border-2":  "#ADBAC6",
+    "--bp-border":    "#637586",
+    "--bp-border-2":  "#56687B",
     "--bp-text":      "#131820",
     "--bp-text-2":    "#2E3A47",
-    "--bp-muted":     "#5A6B78",
+    "--bp-muted":     "#354757",
     # ui-v2 P3 accessibility pass: every text-bearing token is AA (>= 4.5:1)
     # on the light card faces; the previous values measured 2.9-4.1:1.
-    "--bp-muted-2":   "#5C6A76",
-    "--bp-teal":      "#1F7373",
-    "--bp-blue":      "#3F6A99",
-    "--bp-seafoam":   "#2B7F5E",
-    "--bp-amber":     "#8F6020",
-    "--bp-peach":     "#A04B2C",
+    "--bp-muted-2":   "#354757",
+    "--bp-teal":      "#105252",
+    "--bp-blue":      "#244D79",
+    "--bp-seafoam":   "#175037",
+    "--bp-amber":     "#6D4109",
+    "--bp-peach":     "#782C16",
     # ui-v2 P1 redesign additions (parity with THEME_TOKENS)
     "--bp-field-bg":  "#FBFDFE",
     "--bp-shadow-card": "0 1px 2px rgba(23, 31, 41, 0.08), 0 12px 32px rgba(23, 31, 41, 0.12)",
@@ -412,6 +412,15 @@ code, pre, .mono {
   white-space: nowrap;
 }
 
+.bp-skip { position: fixed; left: 1rem; top: -10rem; z-index: 9999;
+  background: var(--bp-bg); color: var(--bp-text); padding: 12px; }
+.bp-skip:focus { top: 1rem; }
+.bp-next { display: inline-flex; align-items: center; padding: 8px 12px;
+  border: 1px solid var(--bp-border); border-radius: var(--bp-r-pill); }
+:where(button, a[href], input, select, textarea, [tabindex]) { scroll-margin-block: 6rem 10rem; }
+body :is(button, a[href], [role="radio"], [role="switch"]) { min-width: 24px; min-height: 24px; }
+body :focus-visible { outline: 3px solid var(--bp-teal) !important; outline-offset: 2px; }
+@media (forced-colors: active) { body :focus-visible { outline-color: Highlight !important; } }
 /* Info tips: the small "i" beside a label (components/info_tip.py). A real
    button with a 24px target (WCAG 2.5.8); muted until hovered or focused. */
 .bp-tip {
@@ -420,7 +429,7 @@ code, pre, .mono {
   justify-content: center;
   width: 24px;
   height: 24px;
-  margin: -4px 0;
+  margin: 0;
   padding: 0;
   border: 0;
   border-radius: 50%;

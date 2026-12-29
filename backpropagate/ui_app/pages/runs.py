@@ -36,6 +36,7 @@ from ..chrome import BpFooter, BpHeader, BpLeftNav, BpSideRail
 from ..components.error_callout import BpErrorCallout
 from ..components.info_tip import with_tip
 from ..components.job_panel import job_progress_card
+from ..components.page import table_row
 
 
 def _label(text: str) -> rx.Component:
@@ -104,7 +105,7 @@ def _table_header() -> rx.Component:
         "letter_spacing": "0.06em",
         "font_weight": "500",
     }
-    return rx.grid(
+    return table_row(
         rx.text("Run ID", style=eyebrow),
         rx.text("Started", style=eyebrow),
         rx.text("Model", style=eyebrow),
@@ -113,6 +114,7 @@ def _table_header() -> rx.Component:
         rx.text("Duration", style=eyebrow),
         rx.text("Loss", style=eyebrow),
         # Column widths: short id / time / model / dataset / status / dur / loss
+        header=True,
         columns="80px 1.2fr 1.4fr 1.4fr 90px 80px 80px",
         gap="var(--space-3)",
         width="100%",
@@ -150,7 +152,7 @@ def _run_row(run: dict) -> rx.Component:
     (Wave 6b drill-down). Other cells are read-only (clicking the row body
     does NOT navigate; clicking the run-id link does).
     """
-    return rx.grid(
+    return table_row(
         rx.link(
             rx.text(
                 run["run_id_short"],
@@ -169,7 +171,7 @@ def _run_row(run: dict) -> rx.Component:
             # raises TypeError at compile. f-string interpolation binds it
             # reactively instead.
             href=f"/runs/{run['run_id']}",
-            aria_label="Open run detail page for this run id",
+            aria_label=f"Open run {run['run_id_short']}",
         ),
         rx.text(
             run["started_at"],
@@ -271,7 +273,7 @@ def _empty_state() -> rx.Component:
                     color_scheme="teal",
                     size="1",
                     style={"border_radius": "var(--bp-r-pill)"},
-                    aria_label="Clear the run-history status filter",
+                    aria_label="Reset filter",
                 ),
                 direction="column",
                 gap="var(--space-2)",
@@ -461,6 +463,7 @@ def runs_page() -> rx.Component:
     RunHistoryManager just lists JSON files).
     """
     return rx.flex(
+        rx.el.a("Skip to main content", href="#bp-content", class_name="bp-skip"),
         BpHeader(),
         rx.flex(
             BpLeftNav(active="runs"),
@@ -470,6 +473,7 @@ def runs_page() -> rx.Component:
                         with_tip(
                             rx.heading(
                                 "Run history",
+                                as_="h1",
                                 size="7",
                                 style={
                                     "color": "var(--bp-text)",
@@ -542,6 +546,7 @@ def runs_page() -> rx.Component:
                             rx.flex(
                                 _table_header(),
                                 rx.foreach(RunsState.runs, _run_row),
+                                role="table", aria_label="Runs",
                                 direction="column",
                                 width="100%",
                                 style={
@@ -579,6 +584,7 @@ def runs_page() -> rx.Component:
                         TrainState.attach_active_job,
                     ],
                 ),
+                role="main", id="bp-content", tab_index=-1,
                 flex_grow="1",
                 style={"height": "100%"},
                 type="auto",

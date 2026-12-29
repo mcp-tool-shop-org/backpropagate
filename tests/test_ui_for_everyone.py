@@ -428,3 +428,41 @@ def test_full_fine_tune_offers_no_lora_fix():
     s._apply_verdict({"verdict": "wont_fit", "total_gb": 40.0, "batch": 1, "budget_gb": 14.5,
                       "against": "free", "source": "estimate"})
     assert s.vram_fix_label == ""
+
+
+def test_semantic_ui_boundaries():
+    import reflex as rx
+
+    from backpropagate.ui_app.components.field import bp_field
+    from backpropagate.ui_app.pages.export import export_page
+    from backpropagate.ui_app.pages.runs import runs_page
+
+    field = str(bp_field("Example", rx.input(), "Required").render())
+    assert "aria-labelledby" in field and "aria-describedby" in field
+    for page in (export_page, runs_page):
+        html = str(page().render())
+        assert "Skip to main content" in html and "bp-content" in html
+        assert "main" in html
+    assert "columnheader" in str(runs_page().render())
+
+
+def test_control_contrast_on_selected_surfaces():
+    from backpropagate.ui_theme import LIGHT_TOKENS, THEME_TOKENS
+
+    def rgb(value):
+        return [int(value[i:i+2], 16) / 255 for i in (1, 3, 5)]
+
+    def lum(channels):
+        return sum(w * (v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4)
+                   for w, v in zip((.2126, .7152, .0722), channels))
+
+    for tokens in (LIGHT_TOKENS, THEME_TOKENS):
+        base = rgb(tokens["--bp-surface-2"])
+        for key in ("teal", "blue", "seafoam", "amber", "peach"):
+            color = rgb(tokens["--bp-" + key])
+            surface = [a * .10 + b * .90 for a, b in zip(color, base)]
+            for name in (key, "muted", "muted-2", "border", "border-2"):
+                fg = rgb(tokens["--bp-" + name])
+                lo, hi = sorted((lum(fg), lum(surface)))
+                ratio = (hi + .05) / (lo + .05)
+                assert ratio >= (3 if name.startswith("border") else 4.5), (name, ratio)

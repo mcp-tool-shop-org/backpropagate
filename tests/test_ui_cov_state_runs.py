@@ -535,7 +535,7 @@ class TestRunDetailActions:
         s = us.RunDetailState()
         s.current_run_id = "runA"
         s.action_error = "old error"
-        s.diff_against("runB")
+        asyncio.run(s.diff_against("runB"))
         assert calls[0][0] == ["/usr/bin/backprop", "diff-runs", "--", "runA", "runB"]
         assert calls[0][1]["timeout"] == 30 and calls[0][1]["check"] is False
         assert (s.action_result, s.action_error, s.action_in_flight) == ("DIFF OUTPUT", "", "")
@@ -547,7 +547,7 @@ class TestRunDetailActions:
         s = us.RunDetailState()
         s.current_run_id = "runA"
         s.action_result = "stale"
-        s.diff_against("runB")
+        asyncio.run(s.diff_against("runB"))
         assert s.action_error.startswith("unknown run") and len(s.action_error) == 1000
         assert s.action_result == "" and s.action_in_flight == ""
 
@@ -558,14 +558,14 @@ class TestRunDetailActions:
             returncode=0, stdout="", stderr=""))
         s = us.RunDetailState()
         s.current_run_id = "runA"
-        s.diff_against("runB")
+        asyncio.run(s.diff_against("runB"))
         assert seen[0][0] == "/bin/backpropagate"
 
     def test_diff_runs_without_a_cli_on_path(self, monkeypatch):
         monkeypatch.setattr("shutil.which", lambda name: None)
         s = us.RunDetailState()
         s.current_run_id = "runA"
-        s.diff_against("runB")
+        asyncio.run(s.diff_against("runB"))
         assert "not found on PATH" in s.action_error and s.action_in_flight == ""
 
     @pytest.mark.parametrize("exc", [subprocess.TimeoutExpired(cmd="x", timeout=30),
@@ -579,7 +579,7 @@ class TestRunDetailActions:
         monkeypatch.setattr(subprocess, "run", boom)
         s = us.RunDetailState()
         s.current_run_id = "runA"
-        s.diff_against("runB")
+        asyncio.run(s.diff_against("runB"))
         assert s.action_error.startswith("diff-runs failed:") and "alice" not in s.action_error
         assert s.action_in_flight == ""
 
@@ -587,7 +587,7 @@ class TestRunDetailActions:
     def test_diff_requires_both_ids(self, cur, other):
         s = us.RunDetailState()
         s.current_run_id = cur
-        s.diff_against(other)
+        asyncio.run(s.diff_against(other))
         assert s.action_error == "Both run IDs are required for diff."
 
     @pytest.mark.parametrize(("cur", "other"), [("--evil", "ok"), ("ok", "--to=/etc/passwd"),
@@ -601,25 +601,25 @@ class TestRunDetailActions:
         monkeypatch.setattr(subprocess, "run", tripwire)
         s = us.RunDetailState()
         s.current_run_id = cur
-        s.diff_against(other)
+        asyncio.run(s.diff_against(other))
         assert s.action_error.startswith("Invalid run id")
 
     def test_diff_with_input_branches(self, monkeypatch):
         s = us.RunDetailState()
         s.current_run_id = "runA"
         s.action_result = "old"
-        s.diff_with_input()
+        asyncio.run(s.diff_with_input())
         assert s.action_error == "Enter a comparison run id." and s.action_result == ""
         s.diff_other_run_id = "runA"
         s.action_result = "old"
-        s.diff_with_input()
+        asyncio.run(s.diff_with_input())
         assert "must differ" in s.action_error and s.action_result == ""
         calls = []
         monkeypatch.setattr("shutil.which", lambda name: "/bin/backprop")
         monkeypatch.setattr(subprocess, "run", lambda cmd, **k: calls.append(cmd) or SimpleNamespace(
             returncode=0, stdout="same", stderr=""))
         s.diff_other_run_id = "runB"
-        s.diff_with_input()
+        asyncio.run(s.diff_with_input())
         assert calls == [["/bin/backprop", "diff-runs", "--", "runA", "runB"]]
         assert s.action_result == "same"
 

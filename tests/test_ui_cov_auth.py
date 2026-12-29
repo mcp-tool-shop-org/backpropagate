@@ -540,6 +540,11 @@ class TestTokenAutoMode:
     def _token_env(self, monkeypatch):
         monkeypatch.setenv("BACKPROPAGATE_UI_LAUNCH_TOKEN", self.TOKEN)
 
+    async def test_redirect_preserves_local_unicode_path(self):
+        sent = await _drive(_http("/runs/café", query=f"token={self.TOKEN}".encode()))
+        assert _status(sent) == 302
+        assert dict(sent[0]["headers"])[b"location"] == b"/runs/caf%C3%A9"
+
     async def test_valid_token_redirects_to_clean_url_and_sets_cookie(self):
         sent = await _drive(_http("/runs", query=f"token={self.TOKEN}".encode()))
         assert _status(sent) == 302

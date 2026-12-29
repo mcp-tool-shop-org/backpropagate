@@ -305,6 +305,21 @@ def test_status_shape_idle_and_active(tmp_path):
         assert key in st
 
 
+def test_status_incremental_and_truncated_log(tmp_path):
+    m, _, _ = _manager(tmp_path)
+    job = m.start(_spec(tmp_path, scratch_root=str(tmp_path)))
+    job.events_path.write_bytes(b'{"kind":"phase","phase":"training"}\n{"kind":"step","step":3}\n')
+    assert m.status()["step"] == 3
+    assert m._summary[2] == job.events_path.stat().st_size
+    with job.events_path.open("ab") as stream:
+        stream.write(b'{"kind":"step","step":4}\n')
+    assert m.status()["step"] == 4
+    assert m.status()["phase"] == "training"
+    job.events_path.write_bytes(b'{"kind":"step","step":1}\n')
+    assert m.status()["step"] == 1
+    assert m.status()["phase"] == "queued"
+
+
 def test_grace_window_uses_last_step_time(tmp_path):
     m, _, _ = _manager(tmp_path)
     job = m.start(_spec(tmp_path, scratch_root=str(tmp_path)))
@@ -351,3 +366,31 @@ def test_real_child_tree_killed_after_grace_expires(tmp_path):
     assert proc.poll() is not None
     assert status == "stopped"
     assert job.job_id
+
+
+def test_device_probe_does_not_block_training(tmp_path, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    from backpropagate import gpu_safety
+    from backpropagate.job_events import UiFileEventCallback
+
+    ready, release = threading.Event(), threading.Event()
+
+    def sample():
+        ready.set()
+        assert release.wait(5)
+        return SimpleNamespace(temperature_c=41, memory_used_gib=1, memory_total_gib=2)
+
+    monkeypatch.setattr(gpu_safety, "get_system_gpu_readings", sample)
+    cb = UiFileEventCallback(tmp_path, gpu_poll_s=0)
+    try:
+        assert cb._gpu_fields()["temp_c"] is None
+        assert ready.wait(2)
+        pending = cb._probe
+        cb._gpu_fields()
+        assert cb._probe is pending
+    finally:
+        release.set()
+    pending.join(2)
+    assert cb._last_temp_c == 41

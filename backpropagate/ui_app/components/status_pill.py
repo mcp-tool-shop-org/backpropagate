@@ -84,7 +84,7 @@ def BpStatusPill(state="idle", label: str = "Idle", detail: str = "") -> rx.Comp
                 class_name=anim_class,
             ),
             rx.flex(
-                rx.text(label, size="2", weight="medium"),
+                rx.text(label, size="2", weight="medium", role="status"),
                 # ``detail`` may be a ``State.var`` even on this literal-``state``
                 # path (per the docstring), so guard with ``rx.cond`` rather than
                 # a Python truthiness check — ``if detail`` on a Var raises
@@ -146,7 +146,7 @@ def _pill_variant(state: str, label, detail) -> rx.Component:
             class_name=anim_class,
         ),
         rx.flex(
-            rx.text(label, size="2", weight="medium"),
+            rx.text(label, size="2", weight="medium", role="status"),
             rx.text(
                 detail,
                 size="1",

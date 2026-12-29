@@ -908,6 +908,8 @@ class JobManager:
         self._spawn = spawn or self._default_spawn
         self._clock = clock or time.time
         self._lock = threading.Lock()
+        self._summary_lock = threading.Lock()
+        self._summary: tuple[str, int, int, str, dict[str, Any], bool] | None = None
         self._jobs: dict[str, subprocess.Popen | Any] = {}
         self._handles: dict[str, JobHandle] = {}
         self._win_jobs: dict[str, Any] = {}
@@ -1199,16 +1201,32 @@ class JobManager:
             handle = self._handles[list(self._handles)[-1]] if self._handles else None
         if handle is None:
             return {"status": "idle"}
-        latest: dict[str, Any] = {}
-        phase = "queued"
-        terminal = False
-        for row in self._iter_events(handle):  # streamed: constant memory
-            kind = row.get("kind")
-            if kind == "phase":
-                phase = str(row.get("phase", phase))
-            elif kind == "step" or kind in ("done", "error"):
-                latest = row
-                terminal = terminal or kind in ("done", "error")
+        # One append-only log per job. Serialize readers without holding the
+        # process registry lock, and retain only the most recent summary.
+        with self._summary_lock:
+            try:
+                stat = handle.events_path.stat()
+                inode, size = stat.st_ino, stat.st_size
+            except OSError:
+                inode, size = -1, 0
+            latest: dict[str, Any] = {}
+            phase, terminal, offset = "queued", False, 0
+            cache = self._summary
+            if cache and cache[:2] == (handle.job_id, inode) and cache[2] <= size:
+                _, _, offset, phase, latest, terminal = cache
+            while offset < size:
+                rows, end = self.tail_events(handle, offset)
+                if end <= offset:
+                    break
+                for row in rows:
+                    kind = row.get("kind")
+                    if kind == "phase":
+                        phase = str(row.get("phase", phase))
+                    elif kind in ("step", "done", "error"):
+                        latest = row
+                        terminal = terminal or kind in ("done", "error")
+                offset = end
+            self._summary = (handle.job_id, inode, offset, phase, latest, terminal)
         alive = self._is_alive(handle.job_id)
         finishing = alive and terminal and self._still_exiting(handle.job_id)
         if not alive and not terminal:

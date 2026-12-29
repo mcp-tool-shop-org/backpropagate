@@ -59,7 +59,7 @@ def _source_group() -> rx.Component:
                 size="2",
                 disabled=TrainState.form_disabled,
                 style={**_FIELD_STYLE, "width": "100%"},
-                aria_label="Source adapter or merged-model path",
+                aria_label="Adapter or model path",
             ),
             rx.cond(
                 ExportState.source_model_path_error != "",
@@ -104,6 +104,7 @@ def _format_group() -> rx.Component:
                 gap="var(--space-3)",
                 width="100%",
             ),
+            aria_label="Format",
             value=ExportState.format,
             on_change=ExportState.set_format,
         ),
@@ -125,6 +126,7 @@ def _quant_grid() -> rx.Component:
                 gap="var(--space-3)",
                 width="100%",
             ),
+            aria_label="GGUF quantization",
             value=ExportState.gguf_quant,
             on_change=ExportState.set_gguf_quant,
         ),
@@ -153,7 +155,7 @@ def _ollama_group() -> rx.Component:
                 on_change=ExportState.set_ollama_name,
                 size="2",
                 style={**_FIELD_STYLE, "width": "100%"},
-                aria_label="Name to register the model under in Ollama",
+                aria_label="Ollama model name",
             ),
             rx.cond(
                 ExportState.ollama_name_error != "",
@@ -205,7 +207,7 @@ def _hub_group() -> rx.Component:
                         on_change=ExportState.set_hub_repo_id,
                         size="2",
                         style={**_FIELD_STYLE, "width": "100%"},
-                        aria_label="HuggingFace repo id in <owner>/<repo> form",
+                        aria_label="Repo id (<owner>/<repo>)",
                     ),
                     rx.cond(
                         ExportState.hub_repo_id_error != "",
@@ -280,7 +282,7 @@ def _hub_group() -> rx.Component:
                         size="2",
                         type="password",
                         style={**_FIELD_STYLE, "width": "100%"},
-                        aria_label="HuggingFace API token (write scope) — cleared on successful push",
+                        aria_label="HuggingFace API token (write-once) — cleared on successful push",
                     ),
                     rx.cond(
                         ExportState.hub_token_set,
@@ -319,7 +321,7 @@ def _hub_group() -> rx.Component:
                         size="2",
                         style={**_FIELD_STYLE, "width": "100%"},
                         aria_label=(
-                            "Path to a file containing the HF token (mode-0600 "
+                            "Token-file path (mutually exclusive with token above) (mode-0600 "
                             "recommended). Mutually exclusive with the token "
                             "input field above."
                         ),
@@ -391,7 +393,6 @@ def _hub_group() -> rx.Component:
                         color_scheme="teal",
                         size="2",
                         disabled=(ExportState.hub_status == "pushing"),
-                        aria_label="Push the source adapter / model to the HuggingFace Hub repo",
                     ),
                     direction="row",
                     gap="var(--space-2)",
@@ -519,6 +520,7 @@ def _output_group() -> rx.Component:
 def export_page() -> rx.Component:
     """The Export surface."""
     return rx.flex(
+        rx.el.a("Skip to main content", href="#bp-content", class_name="bp-skip"),
         BpHeader(),
         rx.flex(
             BpLeftNav(active="export"),
@@ -528,6 +530,7 @@ def export_page() -> rx.Component:
                         with_tip(
                             rx.heading(
                                 "Export",
+                                as_="h1",
                                 size="7",
                                 style={
                                     "color": "var(--bp-text)",
@@ -599,6 +602,7 @@ def export_page() -> rx.Component:
                     width="100%",
                     on_mount=[TrainState.refresh_gpu, TrainState.attach_active_job],
                 ),
+                role="main", id="bp-content", tab_index=-1,
                 flex_grow="1",
                 style={"height": "100%"},
                 type="auto",

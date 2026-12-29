@@ -490,6 +490,7 @@ def _use_group() -> rx.Component:
 def dataset_page() -> rx.Component:
     """The Dataset surface."""
     return rx.flex(
+        rx.el.a("Skip to main content", href="#bp-content", class_name="bp-skip"),
         BpHeader(),
         rx.flex(
             BpLeftNav(active="dataset"),
@@ -499,6 +500,7 @@ def dataset_page() -> rx.Component:
                         with_tip(
                             rx.heading(
                                 "Dataset",
+                                as_="h1",
                                 size="7",
                                 style={
                                     "color": "var(--bp-text)",
@@ -532,6 +534,7 @@ def dataset_page() -> rx.Component:
                     max_width="1320px",
                     margin_x="auto",
                 ),
+                role="main", id="bp-content", tab_index=-1,
                 flex_grow="1",
                 style={"height": "100%"},
                 type="auto",

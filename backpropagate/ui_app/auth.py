@@ -65,7 +65,7 @@ import secrets
 import time
 from collections.abc import Callable
 from http import HTTPStatus
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from backpropagate.ui_security import (
     _ui_listen_port,
@@ -684,8 +684,10 @@ def _clean_redirect_headers(
     path: str, set_cookie: bytes | None = None,
 ) -> list[tuple[bytes, bytes]]:
     """302 to ``path`` with no query string, plus the hardened header set."""
+    # ASGI path is decoded. Emit a single-rooted URL with no authority or query.
+    location = "/" + quote(path.lstrip("/\\"), safe="/")
     headers: list[tuple[bytes, bytes]] = [
-        (b"location", path.encode("latin-1")),
+        (b"location", location.encode("ascii")),
         (b"cache-control", b"no-store"),
         (b"content-length", b"0"),
     ]

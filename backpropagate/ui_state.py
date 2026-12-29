@@ -1322,6 +1322,12 @@ class TrainState(rx.State):
         return self.vram_est_source == "measured"
 
     @rx.var
+    def vram_percent(self) -> float | None:
+        if self.vram_total_gb <= 0:
+            return None
+        return min(100.0, max(0.0, self.vram_used_gb * 100 / self.vram_total_gb))
+
+    @rx.var
     def vram_fill_pct(self) -> str:
         """Live width string for the VRAM bar (e.g. ``"29.7%"``)."""
         if not self.vram_total_gb or self.vram_total_gb <= 0:
@@ -1765,7 +1771,7 @@ class TrainState(rx.State):
         self.job_refusal = ""
 
     @rx.event
-    def refresh_gpu(self) -> None:
+    async def refresh_gpu(self) -> None:
         """Fill the side rail's GPU block from this machine's live readings.
 
         Idle state shows DEVICE-WIDE usage (via pynvml → nvidia-smi): the
@@ -1774,10 +1780,12 @@ class TrainState(rx.State):
         process) overwrite these fields with the training view.
         """
         try:
+            import asyncio
+
             from .gpu_safety import get_gpu_status, get_system_gpu_readings
 
-            readings = get_system_gpu_readings()
-            status = get_gpu_status()
+            readings = await asyncio.to_thread(get_system_gpu_readings)
+            status = await asyncio.to_thread(get_gpu_status)
             if readings is not None and readings.device_name:
                 self.gpu_name = readings.device_name
             elif status.available:
@@ -1983,7 +1991,11 @@ class TrainState(rx.State):
                 async with self:
                     if not self.job_id:
                         break
-                    rows, offset = manager.tail_events(self.job_id, self._job_offset)
+                    job, cursor = self.job_id, self._job_offset
+                rows, offset = await asyncio.to_thread(manager.tail_events, job, cursor)
+                async with self:
+                    if self.job_id != job or self._job_offset != cursor:
+                        continue
                     self._job_offset = offset
                     for row in rows:
                         if row.get("kind") == "step":
@@ -1991,7 +2003,10 @@ class TrainState(rx.State):
                             self.job_stalled = False
                         self._apply_job_event(row)
                 # heartbeat: no step event for 120 s while active -> warn once
+                status = await asyncio.to_thread(manager.status)
                 async with self:
+                    if self.job_id != job:
+                        continue
                     self._tick_live_labels()
                     if (
                         self.run_state == "active"
@@ -2009,7 +2024,6 @@ class TrainState(rx.State):
                                 "check GPU activity before assuming a wedge.",
                             },
                         ]
-                    status = manager.status()
                     if status.get("status") in ("done", "stopped", "failed", "crashed"):
                         self._finalize_job(status)
                         break
@@ -4247,7 +4261,7 @@ class RunDetailState(rx.State):
             self.action_error = ""
 
     @rx.event
-    def diff_with_input(self) -> None:
+    async def diff_with_input(self) -> None:
         """Form submit handler — calls ``diff_against`` with the input value.
 
         Thin wrapper so the Compare button can be a plain ``on_click`` rather
@@ -4270,7 +4284,7 @@ class RunDetailState(rx.State):
             )
             self.action_result = ""
             return
-        self.diff_against(self.diff_other_run_id)
+        await self.diff_against(self.diff_other_run_id)
 
     @rx.event
     def load_run(self) -> None:
@@ -4504,7 +4518,7 @@ class RunDetailState(rx.State):
         return [{"step": i, "loss": v} for i, v in enumerate(self.loss_history)]
 
     @rx.event
-    def diff_against(self, other_run_id: str) -> None:
+    async def diff_against(self, other_run_id: str) -> None:
         """Shell out to ``backprop diff-runs <self.current_run_id> <other_run_id>``.
 
         Bridge owns the subcommand (V1_3_BRIEF / Wave 6b BRIDGE-6); this
@@ -4539,7 +4553,10 @@ class RunDetailState(rx.State):
         try:
             # ``--`` ends option parsing so the run IDs are always treated as
             # positionals by the downstream argparse CLI, never as flags.
-            result = subprocess.run(
+            import asyncio
+
+            result = await asyncio.to_thread(
+                subprocess.run,
                 [cmd, "diff-runs", "--", self.current_run_id, other_run_id],
                 capture_output=True,
                 text=True,

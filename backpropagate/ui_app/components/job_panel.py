@@ -332,6 +332,11 @@ def _run_progress_card() -> rx.Component:
                 overflow="hidden",
                 role="progressbar",
                 aria_label="Job progress",
+                custom_attrs={
+                    "aria-valuemin": 0,
+                    "aria-valuenow": rx.cond(TrainState.job_has_steps, TrainState.current_step, None),
+                    "aria-valuemax": rx.cond(TrainState.job_has_steps, TrainState.job_total_steps, 100),
+                },
             ),
             padding="var(--space-5)",
             width="100%",
@@ -339,8 +344,6 @@ def _run_progress_card() -> rx.Component:
                 **_card_style(),
                 "border": "1px solid color-mix(in srgb, var(--bp-teal) 30%, var(--bp-border))",
             },
-            role="status",
-            aria_live="polite",
         ),
         rx.fragment(),
     )
@@ -374,6 +377,7 @@ def _loss_chart_card() -> rx.Component:
                     label="loss",
                     ema_label="ema",
                 ),
+                role="img", aria_label="Training loss by step. Faint raw values and bold moving average.",
                 margin_top="var(--space-3)",
                 width="100%",
             ),
@@ -400,47 +404,19 @@ def _next_steps_panel() -> rx.Component:
                 TrainState.job_is_training,
                 rx.flex(
                     rx.link(
-                        rx.button(
-                            "Export to GGUF",
-                            variant="soft",
-                            color_scheme="teal",
-                            size="2",
-                            style={"border_radius": "var(--bp-r-pill)"},
-                            aria_label="Convert this adapter to GGUF for Ollama or llama.cpp",
-                        ),
+                        "Export to GGUF", class_name="bp-next",
                         href="/export",
                     ),
                     rx.link(
-                        rx.button(
-                            "Push to HF Hub",
-                            variant="soft",
-                            color_scheme="teal",
-                            size="2",
-                            style={"border_radius": "var(--bp-r-pill)"},
-                            aria_label="Push the trained adapter to a HuggingFace repo",
-                        ),
+                        "Push to HF Hub", class_name="bp-next",
                         href="/export",
                     ),
                     rx.link(
-                        rx.button(
-                            "Register with Ollama",
-                            variant="soft",
-                            color_scheme="teal",
-                            size="2",
-                            style={"border_radius": "var(--bp-r-pill)"},
-                            aria_label="Register the model with the local Ollama daemon",
-                        ),
+                        "Register with Ollama", class_name="bp-next",
                         href="/export",
                     ),
                     rx.link(
-                        rx.button(
-                            "View checkpoints",
-                            variant="soft",
-                            color_scheme="gray",
-                            size="2",
-                            style={"border_radius": "var(--bp-r-pill)"},
-                            aria_label="Browse this run's checkpoint files in the runs page",
-                        ),
+                        "View checkpoints", class_name="bp-next",
                         href="/runs",
                     ),
                     rx.cond(

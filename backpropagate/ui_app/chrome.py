@@ -426,6 +426,8 @@ def BpSideRail() -> rx.Component:
                         align_items="center",
                         justify_content="center",
                     ),
+                    role="img",
+                    aria_label=f"GPU temperature {TrainState.gpu_temp_label}",
                     width="60px",
                     height="60px",
                     border_radius="50%",
@@ -462,6 +464,10 @@ def BpSideRail() -> rx.Component:
                         overflow="hidden",
                         role="progressbar",
                         aria_label="VRAM used",
+                        aria_valuemin="0",
+                        aria_valuemax="100",
+                        aria_valuenow=TrainState.vram_percent,
+                        aria_valuetext=TrainState.vram_label,
                     ),
                     rx.flex(
                         rx.text(

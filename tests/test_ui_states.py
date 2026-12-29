@@ -37,6 +37,8 @@ Pattern source: ``tests/test_runs_command.py::TestRunsState``.
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 # =============================================================================
@@ -1426,7 +1428,7 @@ class TestRunDetailStateActionInFlight:
             ),
         )
 
-        state.diff_against("rid-diff-b")
+        asyncio.run(state.diff_against("rid-diff-b"))
 
         assert state.action_in_flight == "", (
             "FRONTEND-B-014-EXTENDED regression on diff_against: "
@@ -2382,7 +2384,7 @@ class TestRunDetailRunIdValidation:
 
         state = RunDetailState()
         state.current_run_id = "run-a"
-        state.diff_against("run-b")
+        asyncio.run(state.diff_against("run-b"))
 
         argv = captured_argv["argv"]
         assert "--" in argv, (

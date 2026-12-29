@@ -262,12 +262,7 @@ jobs:
   # unpinned reusable workflow; that is the cost of SLSA3 provenance and it is
   # accepted. Bump it deliberately, to a release tag.
   #
-  # continue-on-error is ON until the first release has produced provenance
-  # end to end: this path cannot be exercised without cutting a release, and
-  # until it has been, a generator problem must not turn a PyPI release red or
-  # stop post-publish-smoke (which keys on this workflow succeeding).
-  # provenance-status below turns a failure into a visible warning. Flip
-  # `continue-on-error` to false once a release has carried a provenance file.
+  # Keep the release draft until the generator uploads its attestation.
   provenance:
     name: SLSA provenance
     needs: build
@@ -282,7 +277,7 @@ jobs:
       upload-assets: true
       upload-tag-name: ${{ needs.build.outputs.tag }}
       draft-release: true
-      continue-on-error: true
+      continue-on-error: false
 
   provenance-status:
     name: SLSA provenance status
@@ -302,12 +297,14 @@ jobs:
           if [ "${RESULT}" = "success" ] && { [ -z "${OUTCOME}" ] || [ "${OUTCOME}" = "success" ]; }; then
             echo "SLSA provenance for ${TAG}: generated and uploaded."
           else
-            echo "::warning::SLSA provenance for ${TAG} was NOT produced (job result=${RESULT}, generator outcome=${OUTCOME:-n/a}). This release has no *.intoto.jsonl asset, so OpenSSF Scorecard Signed-Releases will not credit it. Read the 'SLSA provenance' job's logs; fix it, then re-run this workflow with workflow_dispatch (tag=${TAG}); re-uploading is idempotent."
+            echo "::error::Missing SLSA provenance for ${TAG}. Leave the release in draft."
+            exit 1
           fi
 
   docker:
     name: Publish to GHCR
     needs: build
+    if: ${{ needs.build.outputs.tag != '' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -315,6 +312,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.build.outputs.tag }}
+          persist-credentials: false
 
       # QEMU registers the arm64 emulator binaries so buildx can produce a
       # linux/arm64 layer on this amd64 GH-hosted runner. The image is small
@@ -368,6 +368,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
         with:
+          context: git
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           # type=raw from the explicitly-resolved version (see Resolve step) —
           # NOT type=semver, which silently emits nothing under workflow_run
@@ -400,7 +401,7 @@ jobs:
   publish-release:
     name: Seal immutable GitHub Release
     needs: [build, publish-pypi, attach-dist, provenance-status, docker]
-    if: ${{ !cancelled() && needs.build.outputs.tag != '' && needs.publish-pypi.result == 'success' && needs.attach-dist.result == 'success' && needs.docker.result == 'success' }}
+    if: ${{ !cancelled() && needs.build.outputs.tag != '' && needs.publish-pypi.result == 'success' && needs.attach-dist.result == 'success' && needs.docker.result == 'success' && needs.provenance-status.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -414,6 +415,11 @@ jobs:
           set -euo pipefail
           IS_DRAFT="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq '.isDraft' 2>/dev/null || echo 'missing')"
           if [ "${IS_DRAFT}" = "true" ]; then
+            COUNT="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '[.assets[] | select((.name | endswith(".intoto.jsonl")) and .size > 0)] | length')"
+            if [ "${COUNT}" -lt 1 ]; then
+              echo "::error::No provenance asset on the draft release."
+              exit 1
+            fi
             gh release edit "${TAG}" --draft=false --repo "${GITHUB_REPOSITORY}"
             echo "Published and sealed immutable release ${TAG}."
           elif [ "${IS_DRAFT}" = "false" ]; then

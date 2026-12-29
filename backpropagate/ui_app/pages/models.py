@@ -169,7 +169,7 @@ def _model_row(row) -> rx.Component:
                     variant="ghost",
                     color_scheme="red",
                     size="1",
-                    aria_label=f"Delete {row['name']} from disk",
+                    aria_label=f"Delete cached model {row['name']}",
                 ),
             ),
             rx.alert_dialog.content(

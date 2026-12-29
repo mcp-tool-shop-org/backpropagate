@@ -2137,7 +2137,7 @@ def _is_safe_promote_entry_name(name: Any) -> bool:
 
 def _resolve_promote_child(root: Path, name: Any) -> Path:
     """Resolve a journal entry name strictly as a non-symlink direct child of ``root``."""
-    if not _is_safe_promote_entry_name(name):
+    if not isinstance(name, str) or not _is_safe_promote_entry_name(name):
         raise ValueError(f"Unsafe promote journal entry name: {name!r}")
     root_resolved = root.resolve(strict=False)
     child = root / name

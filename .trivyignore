@@ -1,0 +1,11 @@
+# Advisories Trivy reports that are blocked upstream in uv.lock. One entry per ID,
+# each with its reason and expiry date. Remove once unsloth lifts its cap and
+# uv.lock moves all platforms past the fix.
+#
+# CVE-2026-111497 (CRITICAL): pyarrow < 26.0.1 bundled brotli out-of-bounds write.
+# Linux, macOS, and Windows ARM64 are upgraded to pyarrow 27.0.0 in uv.lock.
+# Windows x64 (sys_platform == "win32" and platform_machine != "ARM64") remains
+# held at pyarrow 24.0.0 by unsloth==2026.12.17's own upstream metadata constraint
+# (`pyarrow<25; sys_platform == "win32" and platform_machine != "ARM64"`).
+# Auto-expires 2027-01-30; remove as soon as a newer unsloth lifts pyarrow<25.
+CVE-2026-111497 exp:2027-01-30

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-12-29
+
+### Security & Hardening
+- **Dependency lockfile upgrades & checkpoint/promote containment (`#366`):** Upgraded locked dependencies (`unsloth 2026.12.17`, `datasets 5.2.0`, `fsspec 2026.9.0`, `transformers 5.27.1`, `diskcache 5.6.4`), confined checkpoint cleanup and promotion paths against traversal/arbitrary deletion, and narrowed `_resolve_promote_child` types (`25/25` CI checks passing).
+
 ## [1.10.0] - 2026-12-11
 
 ### Added

@@ -1,6 +1,6 @@
 ---
 title: Getting Started
-description: Install Backpropagate v1.10.0, verify your GPU environment, and train your first model.
+description: Install Backpropagate v1.10.1, verify your GPU environment, and train your first model.
 sidebar:
   order: 1
 ---

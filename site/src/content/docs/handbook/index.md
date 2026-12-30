@@ -1,6 +1,6 @@
 ---
 title: Handbook
-description: Complete operator guide for Backpropagate v1.10.0 — install, Web UI, training, VRAM sizing, export, security, and CLI reference.
+description: Complete operator guide for Backpropagate v1.10.1 — install, Web UI, training, VRAM sizing, export, security, and CLI reference.
 sidebar:
   order: 0
 ---

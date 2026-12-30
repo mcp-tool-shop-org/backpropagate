@@ -13,7 +13,7 @@ export const config: SiteConfig = {
   footerText: 'MIT Licensed — built by <a href="https://mcp-tool-shop.github.io/" style="color:var(--color-muted);text-decoration:underline">MCP Tool Shop</a>',
 
   hero: {
-    badge: 'v1.10.0 · Python 3.11+ · MIT',
+    badge: 'v1.10.1 · Python 3.11+ · MIT',
     headline: 'Fine-tune LLMs',
     headlineAccent: 'in 3 lines.',
     description: 'Headless LLM fine-tuning with smart defaults. Adapter and batch sizes chosen to fit your GPU, multi-run SLAO training to prevent catastrophic forgetting, and one-click GGUF export for Ollama. First-class Windows and CUDA support. Prefer not to write code? <a href="#web-ui" style="text-decoration:underline">Use it in your browser</a>.',

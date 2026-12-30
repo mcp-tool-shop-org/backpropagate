@@ -418,6 +418,41 @@ class CheckpointManager:
                 pass
             return False
 
+    def _resolve_contained_checkpoint_path(self, raw_path: str | Path) -> Path | None:
+        """Return canonical path only if strictly inside ``checkpoint_dir`` and not a symlink."""
+        try:
+            candidate = Path(raw_path)
+            if candidate.is_symlink():
+                return None
+            base = self.checkpoint_dir.resolve(strict=False)
+            resolved = candidate.resolve(strict=False)
+            if resolved == base or not resolved.is_relative_to(base):
+                return None
+            return resolved
+        except (OSError, ValueError, RuntimeError):
+            return None
+
+    def _delete_contained_checkpoint_path(self, raw_path: str | Path, *, ignore_errors: bool = False) -> bool:
+        """Delete a checkpoint path only when strictly contained within ``checkpoint_dir``.
+
+        Returns True if the path was validated as contained (deleted or absent),
+        False if deletion was refused due to path traversal or symlink escape.
+        """
+        safe_path = self._resolve_contained_checkpoint_path(raw_path)
+        if safe_path is None:
+            logger.error(
+                "Refusing to delete checkpoint path outside checkpoint_dir (%s) or symlink: %s",
+                self.checkpoint_dir,
+                raw_path,
+            )
+            return False
+        if safe_path.exists():
+            if safe_path.is_dir():
+                shutil.rmtree(safe_path, ignore_errors=ignore_errors)
+            else:
+                safe_path.unlink(missing_ok=ignore_errors)
+        return True
+
     def _get_checkpoint_size(self, path: str) -> int:
         """Get total size of a checkpoint directory/file in bytes."""
         checkpoint_path = Path(path)
@@ -690,8 +725,18 @@ class CheckpointManager:
 
             for cp in to_prune:
                 try:
-                    checkpoint_path = Path(cp.path)
-                    if checkpoint_path.exists():
+                    if self._resolve_contained_checkpoint_path(cp.path) is None:
+                        logger.error(
+                            "Refusing to prune checkpoint path outside checkpoint_dir (%s) or symlink: %s. "
+                            "Dropping the invalid manifest entry without deleting anything on disk.",
+                            self.checkpoint_dir,
+                            cp.path,
+                        )
+                        pruned.append(cp)
+                        self._checkpoints.remove(cp)
+                        continue
+                    checkpoint_path = self._resolve_contained_checkpoint_path(cp.path)
+                    if checkpoint_path is not None and checkpoint_path.exists():
                         if checkpoint_path.is_dir():
                             shutil.rmtree(checkpoint_path)
                         else:
@@ -717,12 +762,7 @@ class CheckpointManager:
                         f"resume never selects a corrupt checkpoint."
                     )
                     try:
-                        cp_path = Path(cp.path)
-                        if cp_path.exists():
-                            if cp_path.is_dir():
-                                shutil.rmtree(cp_path, ignore_errors=True)
-                            else:
-                                cp_path.unlink(missing_ok=True)
+                        self._delete_contained_checkpoint_path(cp.path, ignore_errors=True)
                     except Exception as cleanup_err:  # nosec B110 — best-effort
                         logger.warning(
                             f"Best-effort cleanup of partially-pruned checkpoint "
@@ -1004,12 +1044,22 @@ class CheckpointManager:
 
                 # Delete it
                 try:
-                    checkpoint_path = Path(victim.path)
-                    if checkpoint_path.exists():
-                        if checkpoint_path.is_dir():
-                            shutil.rmtree(checkpoint_path)
+                    safe_victim = self._resolve_contained_checkpoint_path(victim.path)
+                    if safe_victim is None:
+                        logger.error(
+                            "Refusing to force-prune checkpoint path outside checkpoint_dir (%s) or symlink: %s. "
+                            "Dropping the invalid manifest entry without deleting anything on disk.",
+                            self.checkpoint_dir,
+                            victim.path,
+                        )
+                        pruned.append(victim)
+                        self._checkpoints.remove(victim)
+                        continue
+                    if safe_victim.exists():
+                        if safe_victim.is_dir():
+                            shutil.rmtree(safe_victim)
                         else:
-                            checkpoint_path.unlink()
+                            safe_victim.unlink()
 
                     pruned.append(victim)
                     self._checkpoints.remove(victim)
@@ -1028,12 +1078,7 @@ class CheckpointManager:
                         f"so resume never selects a corrupt checkpoint."
                     )
                     try:
-                        victim_path = Path(victim.path)
-                        if victim_path.exists():
-                            if victim_path.is_dir():
-                                shutil.rmtree(victim_path, ignore_errors=True)
-                            else:
-                                victim_path.unlink(missing_ok=True)
+                        self._delete_contained_checkpoint_path(victim.path, ignore_errors=True)
                     except Exception as cleanup_err:  # nosec B110 — best-effort
                         logger.warning(
                             f"Best-effort cleanup of partially-force-pruned "
@@ -2080,17 +2125,50 @@ def _remove_entry(path: Path) -> None:
         path.unlink()
 
 
+def _is_safe_promote_entry_name(name: Any) -> bool:
+    """True only for a plain, single-segment entry name inside target/backup."""
+    if not isinstance(name, str) or not name or name in (".", ".."):
+        return False
+    if "/" in name or "\\" in name or "\x00" in name:
+        return False
+    p = Path(name)
+    return not p.is_absolute() and len(p.parts) == 1 and p.name == name
+
+
+def _resolve_promote_child(root: Path, name: Any) -> Path:
+    """Resolve a journal entry name strictly as a non-symlink direct child of ``root``."""
+    if not isinstance(name, str) or not _is_safe_promote_entry_name(name):
+        raise ValueError(f"Unsafe promote journal entry name: {name!r}")
+    root_resolved = root.resolve(strict=False)
+    child = root / name
+    if child.is_symlink():
+        raise ValueError(f"Refusing symlink promote entry: {child}")
+    child_resolved = child.resolve(strict=False)
+    if child_resolved.parent != root_resolved or not child_resolved.is_relative_to(root_resolved):
+        raise ValueError(f"Promote journal entry escapes {root}: {name!r}")
+    return child
+
+
 def _rollback_promote(target: Path, backup: Path, entries: list[dict[str, Any]]) -> None:
     """Undo a promote: restore each backed-up prior entry, drop new ones."""
+    if not isinstance(entries, list):
+        raise ValueError("Promote journal 'entries' must be a list")
+    validated: list[tuple[Path, Path, bool]] = []
     for entry in entries:
+        if not isinstance(entry, dict) or "name" not in entry or "had_prior" not in entry:
+            raise ValueError(f"Malformed promote journal entry: {entry!r}")
+        if not isinstance(entry["had_prior"], bool):
+            raise ValueError(f"Promote journal entry 'had_prior' must be a bool: {entry!r}")
         name = entry["name"]
-        dst = target / name
-        bak = backup / name
+        dst = _resolve_promote_child(target, name)
+        bak = _resolve_promote_child(backup, name)
+        validated.append((dst, bak, entry["had_prior"]))
+    for dst, bak, had_prior in validated:
         if os.path.lexists(bak):
             if os.path.lexists(dst):
                 _remove_entry(dst)
             os.rename(bak, dst)
-        elif not entry["had_prior"] and os.path.lexists(dst):
+        elif not had_prior and os.path.lexists(dst):
             _remove_entry(dst)
 
 
@@ -2112,15 +2190,24 @@ def recover_interrupted_promote(target: str | Path) -> None:
     backup = _promote_backup_path(target)
     journal = _promote_journal_path(target)
     try:
+        if target.is_symlink() or backup.is_symlink() or journal.is_symlink():
+            raise ValueError(
+                f"Refusing promote recovery involving symlink path(s): "
+                f"target={target}, backup={backup}, journal={journal}"
+            )
         if journal.exists():
-            entries = json.loads(journal.read_text(encoding="utf-8"))["entries"]
+            data = json.loads(journal.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or "entries" not in data:
+                raise ValueError("Promote journal must be a JSON object with an 'entries' list")
+            entries = data["entries"]
             logger.warning(
                 "Rolling back an interrupted save into %s: restoring the prior "
                 "files from %s.", target, backup,
             )
             _rollback_promote(target, backup, entries)
             journal.unlink()
-            shutil.rmtree(backup, ignore_errors=True)
+            if backup.exists() and not backup.is_symlink():
+                shutil.rmtree(backup, ignore_errors=True)
         elif backup.exists():
             if not target.exists():
                 logger.warning(

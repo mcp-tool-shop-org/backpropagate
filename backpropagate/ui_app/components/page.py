@@ -23,6 +23,41 @@ def table_row(*cells: rx.Component, header: bool = False, **props: Any) -> rx.Co
     return rx.grid(*(rx.box(cell, role=role, min_width="0") for cell in cells), role="row", **props)
 
 
+def table_scroll_container(
+    *children: rx.Component,
+    label: str,
+    min_width: str = "520px",
+) -> rx.Component:
+    """Keyboard-focusable horizontal scroll region around a fixed-track table.
+
+    Replaces ``overflow: hidden`` wrappers so narrow viewports (320px / 400%
+    zoom) and 200% text resize can pan horizontally with pointer or keyboard
+    without clipping table columns (WCAG 2.2 AA 1.4.10 / 2.1.1).
+    """
+    return rx.box(
+        rx.flex(
+            *children,
+            role="table",
+            aria_label=label,
+            direction="column",
+            width="100%",
+            style={"min_width": min_width},
+        ),
+        role="region",
+        aria_label=f"{label} table",
+        tab_index=0,
+        class_name="bp-table-scroll",
+        width="100%",
+        style={
+            "background": "var(--bp-surface)",
+            "border": "1px solid var(--bp-border)",
+            "border_radius": "var(--bp-r-2)",
+            "overflow_x": "auto",
+            "max_width": "100%",
+        },
+    )
+
+
 def page_title(title: str, description: Any = None, info: str | None = None) -> rx.Component:
     from .info_tip import with_tip
 
@@ -81,7 +116,8 @@ def bp_page(
                 **content_kwargs,
             ),
             flex_grow="1",
-            style={"height": "100%"},
+            class_name="bp-shell-main",
+            style={"min_width": "0", "min_height": "0"},
             type="auto",
             scrollbars="vertical",
         ),
@@ -95,14 +131,16 @@ def bp_page(
             *row,
             flex_grow="1",
             width="100%",
-            style={"overflow": "hidden", "min_height": "0"},
+            class_name="bp-shell-body",
+            style={"min_height": "0", "min_width": "0"},
         ),
         BpFooter(),
         direction="column",
-        height="100vh",
+        min_height="100vh",
         width="100%",
-        style={"background": "var(--bp-bg)"},
+        class_name="bp-shell",
+        style={"background": "var(--bp-bg)", "overflow_x": "clip"},
     )
 
 
-__all__ = ["CONTENT_MAX_WIDTH", "bp_page", "page_title"]
+__all__ = ["CONTENT_MAX_WIDTH", "bp_page", "page_title", "table_row", "table_scroll_container"]

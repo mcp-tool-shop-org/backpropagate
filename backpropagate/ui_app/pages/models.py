@@ -27,7 +27,7 @@ from backpropagate.ui_state import ModelsState
 from ..chrome import BpFooter, BpHeader, BpLeftNav, BpSideRail
 from ..components.error_callout import BpErrorCallout
 from ..components.info_tip import with_tip
-from ..components.page import table_row
+from ..components.page import table_row, table_scroll_container
 
 
 def _eyebrow_style() -> dict:
@@ -63,9 +63,11 @@ def _filter_bar() -> rx.Component:
                     "font_family": "var(--bp-mono)",
                     "color": "var(--bp-text)",
                     "font_size": "12px",
+                    "word_break": "break-all",
                 },
             ),
             direction="column",
+            style={"min_width": "0"},
         ),
         rx.spacer(),
         rx.flex(
@@ -101,6 +103,7 @@ def _filter_bar() -> rx.Component:
         ),
         direction="row",
         align="end",
+        wrap="wrap",
         gap="var(--space-3)",
         width="100%",
     )
@@ -326,18 +329,11 @@ def models_page() -> rx.Component:
                                 _empty_state(),
                                 rx.fragment(),
                             ),
-                            rx.flex(
+                            table_scroll_container(
                                 _table_header(),
                                 rx.foreach(ModelsState.models, _model_row),
-                                role="table", aria_label="Models",
-                                direction="column",
-                                width="100%",
-                                style={
-                                    "background": "var(--bp-surface)",
-                                    "border": "1px solid var(--bp-border)",
-                                    "border_radius": "var(--bp-r-2)",
-                                    "overflow": "hidden",
-                                },
+                                label="Models",
+                                min_width="540px",
                             ),
                         ),
                     ),
@@ -365,18 +361,21 @@ def models_page() -> rx.Component:
                 ),
                 role="main", id="bp-content", tab_index=-1,
                 flex_grow="1",
-                style={"height": "100%"},
+                class_name="bp-shell-main",
+                style={"min_width": "0", "min_height": "0"},
                 type="auto",
                 scrollbars="vertical",
             ),
             BpSideRail(),
             flex_grow="1",
             width="100%",
-            style={"overflow": "hidden", "min_height": "0"},
+            class_name="bp-shell-body",
+            style={"min_height": "0", "min_width": "0"},
         ),
         BpFooter(),
         direction="column",
-        height="100vh",
+        min_height="100vh",
         width="100%",
-        style={"background": "var(--bp-bg)"},
+        class_name="bp-shell",
+        style={"background": "var(--bp-bg)", "overflow_x": "clip"},
     )

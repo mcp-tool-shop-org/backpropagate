@@ -1,16 +1,14 @@
 # backpropagate: how it works
 
-Mapped at 2026-12-29 from commit a006b88 by Atlas 1.28.0.
+Mapped at 2027-01-02 from commit 23f6777 by Atlas 1.28.0.
 
 ## What this is
 
-14 parts, mostly Python (277 files), shell (11), Astro (3), JavaScript (3), CSS (2) and TypeScript (2). Work enters through 13 doors; the busiest is CI, which reaches 7 parts. It publishes to npm and PyPI, and a container image. It deploys a site to GitHub Pages. People run backprop and backpropagate.
+14 parts, mostly Python (279 files), shell (11), Astro (3), JavaScript (3), CSS (2) and TypeScript (2). Work enters through 13 doors; the busiest is CI, which reaches 7 parts. It publishes to npm and PyPI, and a container image. It deploys a site to GitHub Pages. People run backprop and backpropagate.
 
-## What changed since 2026-12-07 (60bc34a)
+## What changed since 2026-12-29 (a006b88)
 
-- tests now imports docker.
-- docker is a new part, drawn from `docker/**`.
-- 8 files added, 1 given a part and 51 changed content, across 7 parts.
+Nothing structural changed since 2026-12-29; 3 files added and 22 changed content.
 
 ## What comes in
 
@@ -78,8 +76,11 @@ CI writes nothing this map can see.
 
 ## What tends to change together
 
-- **tests/test_ui_cov_state_forms.py** and **tests/test_ui_states.py** changed together in 6 of 9 commits, inside the tests part.
-- **tests/test_ui_cov_pages.py** and **tests/test_ui_states.py** changed together in 5 of 8 commits, inside the tests part.
+- **backpropagate/ui_app/pages/export.py** and **backpropagate/ui_app/pages/models.py** changed together in 5 of 7 commits, inside the backpropagate part.
+- **backpropagate/ui_app/pages/dataset.py** and **backpropagate/ui_app/pages/models.py** changed together in 4 of 6 commits, inside the backpropagate part.
+- **backpropagate/ui_app/pages/models.py** and **backpropagate/ui_app/pages/runs.py** changed together in 5 of 8 commits, inside the backpropagate part.
+- **tests/test_ui_cov_state_runs.py** and **tests/test_ui_states.py** changed together in 5 of 8 commits, inside the tests part.
+- **tests/test_ui_cov_state_forms.py** and **tests/test_ui_states.py** changed together in 6 of 10 commits, inside the tests part.
 
 1 file changed together with its own test, as expected.
 
@@ -117,7 +118,7 @@ Read those in order to follow one pull request end to end.
 ## What this map cannot see
 
 - 56 import sites name a declared dependency that shares its name with a local module (datasets); they are read as the dependency, which is not in this repository.
-- 16 imports could not be resolved: `backpropagate/trainer.py` imports a path built at run time; `tests/test_fp8_smoke.py` imports a path built at run time; `tests/test_full_ft_offload_smoke.py` imports a path built at run time; and 13 more.
+- 19 imports could not be resolved: `backpropagate/trainer.py` imports a path built at run time; `tests/test_fp8_smoke.py` imports a path built at run time; `tests/test_full_ft_offload_smoke.py` imports a path built at run time; and 16 more.
 - 13 writes and 20 reads use paths built at run time and are not named here.
 - 57 writes and 112 reads go to a path their caller passes, not to this repository.
 - 5 writes and 4 reads go to the home directory (.backpropagate/, .cache/ and AppData/), not to this repository.

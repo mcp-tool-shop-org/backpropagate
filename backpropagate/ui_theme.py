@@ -340,6 +340,122 @@ code, pre, .mono {
   background: linear-gradient(to bottom, transparent, var(--bp-bg) 20px);
 }
 
+/* ─────────────────────────────────────────────────────────────────────
+   WCAG 2.2 AA Reflow (1.4.10 at 320px / 400% zoom) & Resize Text (1.4.4):
+   - Shell uses min-height: 100vh + overflow-x: clip instead of a viewport-
+     locked height: 100vh / overflow: hidden container.
+   - Desktop keeps the 208px left nav and 300px live-run side rail.
+   - Below 1024px (200% zoom on laptop / tablet / 320px mobile reflow),
+     the shell stacks vertically so the 508px rails never clip main controls.
+   - Fixed-track data tables sit inside keyboard-focusable horizontal scroll
+     regions (.bp-table-scroll) instead of overflow: hidden wrappers.
+   ───────────────────────────────────────────────────────────────────── */
+.bp-shell {
+  min-height: 100vh;
+  width: 100%;
+  overflow-x: clip;
+  overflow-y: auto;
+}
+.bp-shell-body {
+  flex-direction: row;
+  min-height: 0;
+  min-width: 0;
+}
+.bp-shell-main {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+}
+.bp-header {
+  min-height: 60px;
+  flex-wrap: wrap;
+}
+.bp-footer {
+  min-height: 32px;
+  flex-wrap: wrap;
+}
+.bp-left-nav {
+  width: 208px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--bp-border);
+  overflow-y: auto;
+}
+.bp-left-nav-list {
+  flex-direction: column;
+}
+.bp-nav-link {
+  width: 100%;
+}
+.bp-side-rail {
+  width: 300px;
+  flex-shrink: 0;
+  border-left: 1px solid var(--bp-border);
+  overflow-y: auto;
+}
+.bp-table-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (max-width: 1024px) {
+  .bp-shell-body {
+    flex-direction: column;
+    overflow: visible;
+  }
+  .bp-left-nav {
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--bp-border);
+    overflow-y: visible;
+  }
+  .bp-left-nav-list {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: var(--bp-space-2);
+  }
+  .bp-left-nav-spacer {
+    display: none;
+  }
+  .bp-nav-link {
+    width: auto;
+  }
+  .bp-shell-main {
+    width: 100%;
+    height: auto;
+    overflow: visible;
+  }
+  .bp-side-rail {
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    border-left: none;
+    border-top: 1px solid var(--bp-border);
+    overflow-y: visible;
+  }
+}
+
+@media (max-width: 768px) {
+  .bp-action-bar {
+    position: static;
+    padding: 12px 0;
+  }
+}
+
+@media (max-width: 480px) {
+  .bp-header,
+  .bp-footer {
+    padding-inline: var(--bp-space-3);
+  }
+  .bp-left-nav,
+  .bp-side-rail {
+    padding: var(--bp-space-3);
+  }
+}
+
 /* Choice cards (ui-v2 P3): a radio option as a selectable card. The whole
    card is the label, so clicking anywhere picks it; the checked card takes
    the teal edge, the focused radio's card shows the focus ring. */

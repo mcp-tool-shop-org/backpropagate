@@ -64,7 +64,7 @@
           "path": ".github/release-tools/package.json"
         },
         {
-          "hash": "3c132fc41cf258e844055200b308365cf144b37394e32a0fccdb44af091473ee",
+          "hash": "7a09018aa1a578edd06c302a1432eba09d291e5378b299afef3b8a8c37f7b32d",
           "path": ".github/workflows/ci.yml"
         },
         {
@@ -452,7 +452,7 @@
           "path": "backpropagate/block_engine.py"
         },
         {
-          "entry": "promote_partial_dir",
+          "entry": "recover_interrupted_promote",
           "entryRule": 4,
           "exports": [
             "promote_partial_dir",
@@ -489,143 +489,188 @@
               "line": 417
             },
             {
+              "in": "_resolve_contained_checkpoint_path",
+              "kind": "except",
+              "line": 432
+            },
+            {
               "in": "register",
               "kind": "except",
-              "line": 520
+              "line": 555
             },
             {
               "in": "_score_checkpoint",
               "kind": "except",
-              "line": 593
+              "line": 628
             },
             {
               "in": "prune",
               "kind": "except",
-              "line": 705
+              "line": 750
             },
             {
               "in": "prune",
               "kind": "except",
-              "line": 726
+              "line": 766
             },
             {
               "in": "prune",
               "kind": "except",
-              "line": 751
+              "line": 791
             },
             {
               "in": "prune",
               "kind": "except",
-              "line": 786
+              "line": 826
             },
             {
               "in": "protect_checkpoint",
               "kind": "except",
-              "line": 862
+              "line": 902
             },
             {
               "in": "unprotect_checkpoint",
               "kind": "except",
-              "line": 890
+              "line": 930
             },
             {
               "in": "cleanup_orphaned",
               "kind": "except",
-              "line": 921
+              "line": 961
             },
             {
               "in": "force_prune_to_size",
               "kind": "except",
-              "line": 1018
+              "line": 1068
             },
             {
               "in": "force_prune_to_size",
               "kind": "except",
-              "line": 1037
+              "line": 1082
             },
             {
               "in": "force_prune_to_size",
               "kind": "except",
-              "line": 1073
+              "line": 1118
             },
             {
               "in": "_fire_callback",
               "kind": "except",
-              "line": 1217
+              "line": 1262
             },
             {
               "in": "_locked_mutate",
               "kind": "except",
-              "line": 1275
+              "line": 1320
             },
             {
               "in": "_load",
               "kind": "except",
-              "line": 1332
+              "line": 1377
             },
             {
               "in": "_save",
               "kind": "except",
-              "line": 1358
+              "line": 1403
             },
             {
               "in": "_save",
               "kind": "except",
-              "line": 1364
+              "line": 1409
             },
             {
               "in": "_save",
               "kind": "except",
-              "line": 1369
+              "line": 1414
             },
             {
               "in": "list_runs",
               "kind": "raise",
-              "line": 1858
+              "line": 1903
             },
             {
               "in": "in_progress_runs",
               "kind": "except",
-              "line": 1990
+              "line": 2035
+            },
+            {
+              "in": "_resolve_promote_child",
+              "kind": "raise",
+              "line": 2141
+            },
+            {
+              "in": "_resolve_promote_child",
+              "kind": "raise",
+              "line": 2145
+            },
+            {
+              "in": "_resolve_promote_child",
+              "kind": "raise",
+              "line": 2148
+            },
+            {
+              "in": "_rollback_promote",
+              "kind": "raise",
+              "line": 2155
+            },
+            {
+              "in": "_rollback_promote",
+              "kind": "raise",
+              "line": 2159
+            },
+            {
+              "in": "_rollback_promote",
+              "kind": "raise",
+              "line": 2161
+            },
+            {
+              "in": "recover_interrupted_promote",
+              "kind": "raise",
+              "line": 2194
+            },
+            {
+              "in": "recover_interrupted_promote",
+              "kind": "raise",
+              "line": 2201
             },
             {
               "in": "recover_interrupted_promote",
               "kind": "except",
-              "line": 2134
+              "line": 2221
             },
             {
               "in": "promote_partial_dir",
               "kind": "raise",
-              "line": 2173
+              "line": 2260
             },
             {
               "in": "promote_partial_dir",
               "kind": "raise",
-              "line": 2178
+              "line": 2265
             },
             {
               "in": "promote_partial_dir",
               "kind": "except",
-              "line": 2207
+              "line": 2294
             },
             {
               "in": "promote_partial_dir",
               "kind": "except",
-              "line": 2213
+              "line": 2300
             },
             {
               "in": "promote_partial_dir",
               "kind": "raise",
-              "line": 2219
+              "line": 2306
             }
           ],
-          "hash": "498465bea5f67123508f3a50f4fadcf093576c012de7cfa4c3c2d5fb5e41a7d6",
+          "hash": "b1db88f7a804438c97bd74584112ae4b53f16a85aa99b38393ec02cd288d5179",
           "path": "backpropagate/checkpoints.py",
           "sequences": [
             {
               "calls": [
                 {
-                  "line": 2069,
+                  "line": 2114,
                   "name": "with_name",
                   "target": null
                 }
@@ -638,7 +683,7 @@
             {
               "calls": [
                 {
-                  "line": 2073,
+                  "line": 2118,
                   "name": "with_name",
                   "target": null
                 }
@@ -651,17 +696,17 @@
             {
               "calls": [
                 {
-                  "line": 2077,
+                  "line": 2122,
                   "name": "is_dir",
                   "target": null
                 },
                 {
-                  "line": 2077,
+                  "line": 2122,
                   "name": "is_symlink",
                   "target": null
                 },
                 {
-                  "line": 2080,
+                  "line": 2125,
                   "name": "unlink",
                   "target": null
                 }
@@ -674,19 +719,38 @@
             {
               "calls": [
                 {
-                  "line": 2077,
+                  "line": 2142,
+                  "name": "resolve",
+                  "target": null
+                }
+              ],
+              "exported": false,
+              "invokedAtTopLevel": false,
+              "isDefaultExport": false,
+              "name": "_resolve_promote_child"
+            },
+            {
+              "calls": [
+                {
+                  "line": 2142,
+                  "name": "resolve",
+                  "target": null,
+                  "via": "_resolve_promote_child"
+                },
+                {
+                  "line": 2122,
                   "name": "is_dir",
                   "target": null,
                   "via": "_remove_entry"
                 },
                 {
-                  "line": 2077,
+                  "line": 2122,
                   "name": "is_symlink",
                   "target": null,
                   "via": "_remove_entry"
                 },
                 {
-                  "line": 2080,
+                  "line": 2125,
                   "name": "unlink",
                   "target": null,
                   "via": "_remove_entry"
@@ -700,31 +764,42 @@
             {
               "calls": [
                 {
-                  "line": 2069,
+                  "line": 2114,
                   "name": "with_name",
                   "target": null,
                   "via": "_promote_backup_path"
                 },
                 {
-                  "line": 2077,
+                  "line": 2193,
+                  "name": "is_symlink",
+                  "target": null
+                },
+                {
+                  "line": 2142,
+                  "name": "resolve",
+                  "target": null,
+                  "via": "_resolve_promote_child"
+                },
+                {
+                  "line": 2122,
                   "name": "is_dir",
                   "target": null,
                   "via": "_remove_entry"
                 },
                 {
-                  "line": 2077,
+                  "line": 2122,
                   "name": "is_symlink",
                   "target": null,
                   "via": "_remove_entry"
                 },
                 {
-                  "line": 2080,
+                  "line": 2125,
                   "name": "unlink",
                   "target": null,
                   "via": "_remove_entry"
                 },
                 {
-                  "line": 2125,
+                  "line": 2212,
                   "name": "exists",
                   "target": null
                 }
@@ -737,35 +812,41 @@
             {
               "calls": [
                 {
-                  "line": 2172,
+                  "line": 2259,
                   "name": "is_dir",
                   "target": null
                 },
                 {
-                  "line": 2069,
+                  "line": 2114,
                   "name": "with_name",
                   "target": null,
                   "via": "_promote_backup_path"
                 },
                 {
-                  "line": 2186,
+                  "line": 2273,
                   "name": "iterdir",
                   "target": null
                 },
                 {
-                  "line": 2077,
+                  "line": 2142,
+                  "name": "resolve",
+                  "target": null,
+                  "via": "_resolve_promote_child"
+                },
+                {
+                  "line": 2122,
                   "name": "is_dir",
                   "target": null,
                   "via": "_remove_entry"
                 },
                 {
-                  "line": 2077,
+                  "line": 2122,
                   "name": "is_symlink",
                   "target": null,
                   "via": "_remove_entry"
                 },
                 {
-                  "line": 2080,
+                  "line": 2125,
                   "name": "unlink",
                   "target": null,
                   "via": "_remove_entry"
@@ -10806,7 +10887,7 @@
             "BpLeftNav",
             "BpSideRail"
           ],
-          "hash": "4ed25837c709892821458d890f794fd7eb8e18cdea6bf59873f4521a6716e3d7",
+          "hash": "6d1a5e29733ee2843ab44fde61e0a9706ef41f978db558fc836ea7d9f9811739",
           "importOrder": [
             "backpropagate/__init__.py",
             "backpropagate/ui_state.py",
@@ -10864,7 +10945,7 @@
             "bp_field",
             "bp_label"
           ],
-          "hash": "95edc782a00c263fbbb301ab31c2c6fe7c2b5bed2279edb537f6e8da463784cd",
+          "hash": "c97d06ed4126ac058e80301e5c4a33d63d30e762ffc53f652e0b79ca90b9dd48",
           "importsFiles": [
             "backpropagate/ui_app/components/info_tip.py"
           ],
@@ -10913,7 +10994,7 @@
           "path": "backpropagate/ui_app/components/info_tip.py"
         },
         {
-          "hash": "1ca9bdd8783d146d76f60399680bdda9e9aa23c1c17d3d9f9bf07e10a55c9c63",
+          "hash": "f987d0e394b03dcc3aade0b4c44b12100902b44d0bf0971a13077896d9a273b9",
           "importOrder": [
             "backpropagate/ui_state.py",
             "backpropagate/ui_app/components/field.py",
@@ -10943,9 +11024,10 @@
           "exports": [
             "bp_page",
             "page_title",
-            "table_row"
+            "table_row",
+            "table_scroll_container"
           ],
-          "hash": "d58f1103036769eacb1a92cb5182d1cc207594aca728f0d313924c9a54bd3c98",
+          "hash": "0c44cca0baf2568fd810543247aa933c504c6a65cc1e7fab06e45195739fa8ed",
           "importsFiles": [
             "backpropagate/ui_app/chrome.py",
             "backpropagate/ui_app/components/info_tip.py"
@@ -11135,7 +11217,7 @@
           "exports": [
             "dataset_page"
           ],
-          "hash": "1fba6949342f9c439807a91b3f65c9d7af67f861714f09e6f95a47ce32b38c85",
+          "hash": "8a7ae7143fa39e5ec16947a1163a97671546dd35c41e57b76851de8188b7c66c",
           "importOrder": [
             "backpropagate/ui_state.py",
             "backpropagate/ui_app/chrome.py",
@@ -11158,7 +11240,7 @@
           "exports": [
             "export_page"
           ],
-          "hash": "8ab3e2ea4561682dcf9c132569fa148d130c8cb825cc4b4896994bd05e2bc0d2",
+          "hash": "0d97364133cb6d8c4a81a7d5603d4d5cada52ed2f5c4bdfa288efe40ae9f8ac5",
           "importOrder": [
             "backpropagate/ui_state.py",
             "backpropagate/ui_app/chrome.py",
@@ -11183,7 +11265,7 @@
           "exports": [
             "models_page"
           ],
-          "hash": "8fdc7539924026a26f23afb1fd308fc3e94cad8a354b58153aada97b4e9d1684",
+          "hash": "d55559005536a0aa5c749bd234aadea26ed1cc16353a8e974640476579c39a6e",
           "importOrder": [
             "backpropagate/ui_state.py",
             "backpropagate/ui_app/chrome.py",
@@ -11204,7 +11286,7 @@
           "exports": [
             "multi_run_page"
           ],
-          "hash": "3d596e48c48d883e854a19bcc44088d85c880f4ae559180019d3a99f4ce2cfc7",
+          "hash": "d953de782cba04f6a4af6d51a4559d354245d13bf88b7a77acd7607fee96a9c7",
           "importOrder": [
             "backpropagate/ui_state.py",
             "backpropagate/ui_app/components/field.py",
@@ -11227,7 +11309,7 @@
           "exports": [
             "run_detail_page"
           ],
-          "hash": "5f2918e75f3d607fc3c31c3060c68353e6c3aa464d80687fc59bf085713a4770",
+          "hash": "09d962ee49a8bb33a6da8a4b3902ae0f419f03ad6459fc6b2195ad976bf7652d",
           "importOrder": [
             "backpropagate/ui_state.py",
             "backpropagate/ui_app/chrome.py",
@@ -11248,7 +11330,7 @@
           "exports": [
             "runs_page"
           ],
-          "hash": "1dfe718b2acdd0bf151968816cee4344bd184eca74326ddf0fe52c4a4a7a940d",
+          "hash": "abee86753306ab6b10d69dd03e73581fd4ea01e6c71296e483ab85a60231ba0c",
           "importOrder": [
             "backpropagate/ui_state.py",
             "backpropagate/ui_app/chrome.py",
@@ -11271,7 +11353,7 @@
           "exports": [
             "train_page"
           ],
-          "hash": "8e3ce2d7ee3f4b623e71d5b7acbc3e95d57dcc9ae1fb9fa5f9566fc5ba9ed754",
+          "hash": "a8076301fe0bab89dfabd16cf47fe4158a2741788c2d21d97a349cdf878f7c6a",
           "importOrder": [
             "backpropagate/ui_state.py",
             "backpropagate/ui_app/components/job_panel.py",
@@ -12852,7 +12934,7 @@
           "path": "backpropagate/ui_state.py"
         },
         {
-          "hash": "a0db285dfc10bde865267eae2fc6b95372ca64edaf401870867da351da50147f",
+          "hash": "34be7f1ae89a1d203892ef41af45ddffc2ba0f2c451e22f30772a0eb231cb309",
           "path": "backpropagate/ui_theme.py"
         },
         {
@@ -13281,7 +13363,7 @@
       "testRunners": [
         "pytest"
       ],
-      "testedBy": 180,
+      "testedBy": 182,
       "unresolvedNamed": [
         {
           "path": "backpropagate/trainer.py",
@@ -15198,7 +15280,11 @@
           "path": ".secrets.baseline"
         },
         {
-          "hash": "845e148131cd48dcb4a3d66c87aa2b40ba4e85139c5415256cd6d2291e43b558",
+          "hash": "e24a8ffb9d84d0e3817fb6a91033a8ae682c983cd1f1037516e9b05fbb9fc0e5",
+          "path": ".trivyignore"
+        },
+        {
+          "hash": "7ea40e37745a1d5b4546e0c7f3073dcea0a91ab374e33bcd8ce6269148b5880e",
           "path": "CHANGELOG.md"
         },
         {
@@ -15302,19 +15388,19 @@
           "path": "logo.png"
         },
         {
-          "hash": "b7b2ec0aef4369777b021ec1d1bb187a62cf2509c2e97f86cf7f29de2d6da083",
+          "hash": "ccddbdafa5d35394d1d7885bd0b4de76af8abf137bb02d0223b632b2c83ac19d",
           "path": "osv-scanner.toml"
         },
         {
-          "hash": "68acda3d25889336af4c243a4ea7e11725c984362c092710d4bfc0b0b356eb9c",
+          "hash": "2399edca462e100624a1c9ebdff00eb7f6adbc8eb9678786170f903d6c1f03ee",
           "path": "package.json"
         },
         {
-          "hash": "5770ff82dfe04e27ea46910c5f300fbad605b9e8f57e69bafc627af32d74a311",
+          "hash": "9044d0fde7149c62a9211ef7604111a84aa8746cd0578377e0fea010619cbef3",
           "path": "pyproject.toml"
         },
         {
-          "hash": "ba9e44755bae87434454bca7ab7760af358db2b3002f26e9bafa21861b0e1b46",
+          "hash": "47c1349b41c552e347a57f556f544eb2db9fe7e3d5d501f7141d82a1899b3776",
           "path": "uv.lock"
         },
         {
@@ -16322,11 +16408,11 @@
           "path": "site/src/content/docs/handbook/full-fine-tuning.md"
         },
         {
-          "hash": "4ced057e6df7da11fe392609411b70a9794f529a293e78e10f0029d1d68ac2a8",
+          "hash": "97891e5e6f3975cf458a8581dd1b8401ff5c993e831cd95c002e67401c3b2c75",
           "path": "site/src/content/docs/handbook/getting-started.md"
         },
         {
-          "hash": "5cef9765cbacc1389bc41a919f5b4d9c2d37e1d2b5ad38e91f11d36b669edcc0",
+          "hash": "04b8a890ff266dee9704d566b1296354ef7fccf95fc89c497c93acd3b0554907",
           "path": "site/src/content/docs/handbook/index.md"
         },
         {
@@ -16510,7 +16596,7 @@
         },
         {
           "constantOnly": true,
-          "hash": "c781141557b56259b7f2ae797e4f2031e6fc7f68075dd4c210fd226fbb22cd81",
+          "hash": "1c2da594718627ea2ed0704ed4c5c0a3b0e0089c85175325bdc1f0c74d7eeeae",
           "importNames": [
             {
               "form": "import",
@@ -17093,6 +17179,15 @@
             "backpropagate/checkpoints.py"
           ],
           "path": "tests/test_checkpoints_cov_manager.py",
+          "pytestStyle": true,
+          "testFramework": "pytest"
+        },
+        {
+          "hash": "420236338e110e6a902e9eb3c355817126ecae5997afbe397bc0eaddb3e86ce2",
+          "importsFiles": [
+            "backpropagate/checkpoints.py"
+          ],
+          "path": "tests/test_checkpoints_security.py",
           "pytestStyle": true,
           "testFramework": "pytest"
         },
@@ -20065,6 +20160,26 @@
           "pytestStyle": true
         },
         {
+          "hash": "49f6c9f11088350d4a870c4ccdbd4db3a27e4240e25e4715349f149cb6342b43",
+          "importOrder": [
+            "backpropagate/ui_theme.py",
+            "backpropagate/ui_app/components/field.py",
+            "backpropagate/ui_app/chrome.py",
+            "backpropagate/ui_app/components/page.py",
+            "backpropagate/ui_app/pages/dataset.py"
+          ],
+          "importsFiles": [
+            "backpropagate/ui_app/chrome.py",
+            "backpropagate/ui_app/components/field.py",
+            "backpropagate/ui_app/components/page.py",
+            "backpropagate/ui_app/pages/dataset.py",
+            "backpropagate/ui_theme.py"
+          ],
+          "path": "tests/test_ui_reflow.py",
+          "pytestStyle": true,
+          "testFramework": "pytest"
+        },
+        {
           "exports": [
             "sandbox",
             "test_dataset_label",
@@ -20666,7 +20781,7 @@
           "why": "dynamic"
         }
       ],
-      "unresolvedSites": 15
+      "unresolvedSites": 18
     }
   ],
   "doors": [
@@ -21437,7 +21552,7 @@
         {
           "boundary": "tests",
           "depth": 0,
-          "files": 190
+          "files": 192
         },
         {
           "boundary": "fuzz",
@@ -21612,7 +21727,7 @@
       "tests": [
         {
           "config": "pyproject.toml",
-          "files": 190,
+          "files": 192,
           "job": "test",
           "runner": "pytest",
           "step": "Run tests"
@@ -21620,7 +21735,7 @@
         {
           "config": "pyproject.toml",
           "coverage": true,
-          "files": 190,
+          "files": 192,
           "job": "test",
           "junit": true,
           "runner": "pytest",
@@ -21628,28 +21743,28 @@
         },
         {
           "config": "pyproject.toml",
-          "files": 190,
+          "files": 192,
           "job": "test",
           "runner": "pytest",
           "step": "Run tests (Windows/macOS smoke)"
         },
         {
           "config": "pyproject.toml",
-          "files": 190,
+          "files": 192,
           "job": "parallel-xdist",
           "runner": "pytest",
           "step": "Run tests under -n auto --dist worksteal"
         },
         {
           "config": "pyproject.toml",
-          "files": 190,
+          "files": 192,
           "job": "uv-sync-pilot",
           "runner": "pytest",
           "step": "Run pytest (non-gpu / non-slow / non-integration)"
         },
         {
           "config": "pyproject.toml",
-          "files": 190,
+          "files": 192,
           "job": "verify-smoke",
           "runner": "pytest",
           "step": "Run verify.sh --format=json",
@@ -23466,8 +23581,8 @@
   ],
   "engine": "1.28.0",
   "generatedFrom": {
-    "commit": "a006b889999f86dd6085d6fcef096f82a2c356ed",
-    "tracked": 793
+    "commit": "23f6777580505e3a2bb809d629b6992f809d22d3",
+    "tracked": 796
   },
   "landings": [
     {
@@ -24350,7 +24465,7 @@
       "path": "package.json",
       "role": "root",
       "roleFrom": "the root manifest",
-      "version": "1.10.0"
+      "version": "1.10.1"
     },
     {
       "name": "site",
@@ -24445,12 +24560,12 @@
       "name": "@mcptoolshop/backpropagate",
       "purl": "pkg:npm/%40mcptoolshop/backpropagate",
       "repository": "https://github.com/mcp-tool-shop-org/backpropagate",
-      "version": "1.10.0"
+      "version": "1.10.1"
     }
   ],
   "submodules": [],
   "symlinks": [],
-  "testFiles": 193,
+  "testFiles": 195,
   "unassigned": [],
   "unseen": [
     {

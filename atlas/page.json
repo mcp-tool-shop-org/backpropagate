@@ -81,60 +81,75 @@
   ],
   "changes": {
     "fileCounts": {
-      "added": 8,
-      "assigned": 1,
-      "changed": 51,
+      "added": 3,
+      "assigned": 0,
+      "changed": 22,
       "moved": 0,
-      "parts": 7,
+      "parts": 5,
       "removed": 0,
       "unassigned": 0
     },
     "items": [
       {
-        "kind": "import-added",
-        "sentence": "tests now imports docker.",
-        "subjects": [
-          "tests",
-          "docker"
-        ]
-      },
-      {
-        "kind": "part",
-        "sentence": "docker is a new part, drawn from `docker/**`.",
-        "subjects": [
-          "docker"
-        ]
-      },
-      {
         "kind": "counts",
-        "sentence": "8 files added, 1 given a part and 51 changed content, across 7 parts.",
+        "sentence": "Nothing structural changed since 2026-12-29; 3 files added and 22 changed content.",
         "subjects": []
       }
     ],
     "since": {
-      "commit": "60bc34a9f12dd7658d03cf8cd3a4788e0f508192",
-      "generatedAt": "2026-12-07T18:16:48.944Z"
+      "commit": "a006b889999f86dd6085d6fcef096f82a2c356ed",
+      "generatedAt": "2026-12-29T20:48:27.608Z"
     },
-    "unchanged": false
+    "unchanged": true
   },
   "changesTogether": [
     {
-      "a": "tests/test_ui_cov_state_forms.py",
-      "b": "tests/test_ui_states.py",
-      "either": 9,
+      "a": "backpropagate/ui_app/pages/export.py",
+      "b": "backpropagate/ui_app/pages/models.py",
+      "either": 7,
       "partLabels": [
-        "tests",
-        "tests"
+        "backpropagate",
+        "backpropagate"
       ],
       "parts": [
-        "tests",
-        "tests"
+        "backpropagate",
+        "backpropagate"
       ],
       "relation": "inside",
-      "shared": 6
+      "shared": 5
     },
     {
-      "a": "tests/test_ui_cov_pages.py",
+      "a": "backpropagate/ui_app/pages/dataset.py",
+      "b": "backpropagate/ui_app/pages/models.py",
+      "either": 6,
+      "partLabels": [
+        "backpropagate",
+        "backpropagate"
+      ],
+      "parts": [
+        "backpropagate",
+        "backpropagate"
+      ],
+      "relation": "inside",
+      "shared": 4
+    },
+    {
+      "a": "backpropagate/ui_app/pages/models.py",
+      "b": "backpropagate/ui_app/pages/runs.py",
+      "either": 8,
+      "partLabels": [
+        "backpropagate",
+        "backpropagate"
+      ],
+      "parts": [
+        "backpropagate",
+        "backpropagate"
+      ],
+      "relation": "inside",
+      "shared": 5
+    },
+    {
+      "a": "tests/test_ui_cov_state_runs.py",
       "b": "tests/test_ui_states.py",
       "either": 8,
       "partLabels": [
@@ -147,6 +162,21 @@
       ],
       "relation": "inside",
       "shared": 5
+    },
+    {
+      "a": "tests/test_ui_cov_state_forms.py",
+      "b": "tests/test_ui_states.py",
+      "either": 10,
+      "partLabels": [
+        "tests",
+        "tests"
+      ],
+      "parts": [
+        "tests",
+        "tests"
+      ],
+      "relation": "inside",
+      "shared": 6
     }
   ],
   "changesTogetherNote": [
@@ -155,9 +185,9 @@
     "Window: 180 days; a pair counts from 3 shared commits, since 4 source files reach 10 revisions; the floor rises to 10 when 25 do."
   ],
   "changesTogetherWithTests": 1,
-  "commit": "a006b889999f86dd6085d6fcef096f82a2c356ed",
+  "commit": "23f6777580505e3a2bb809d629b6992f809d22d3",
   "defaultBranch": "main",
-  "derived": "14 parts, mostly Python (277 files), shell (11), Astro (3), JavaScript (3), CSS (2) and TypeScript (2). Work enters through 13 doors; the busiest is CI, which reaches 7 parts. It publishes to npm and PyPI, and a container image. It deploys a site to GitHub Pages. People run backprop and backpropagate.",
+  "derived": "14 parts, mostly Python (279 files), shell (11), Astro (3), JavaScript (3), CSS (2) and TypeScript (2). Work enters through 13 doors; the busiest is CI, which reaches 7 parts. It publishes to npm and PyPI, and a container image. It deploys a site to GitHub Pages. People run backprop and backpropagate.",
   "doors": [
     {
       "checks": [
@@ -208,7 +238,7 @@
         {
           "boundary": "tests",
           "depth": 0,
-          "files": 190
+          "files": 192
         },
         {
           "boundary": "fuzz",
@@ -635,10 +665,10 @@
       "writers": []
     }
   ],
-  "generatedAt": "2026-12-29T20:48:27.608Z",
+  "generatedAt": "2027-01-02T01:58:14.196Z",
   "limits": [
     "56 import sites name a declared dependency that shares its name with a local module (datasets); they are read as the dependency, which is not in this repository.",
-    "16 imports could not be resolved: `backpropagate/trainer.py` imports a path built at run time; `tests/test_fp8_smoke.py` imports a path built at run time; `tests/test_full_ft_offload_smoke.py` imports a path built at run time; and 13 more.",
+    "19 imports could not be resolved: `backpropagate/trainer.py` imports a path built at run time; `tests/test_fp8_smoke.py` imports a path built at run time; `tests/test_full_ft_offload_smoke.py` imports a path built at run time; and 16 more.",
     "13 writes and 20 reads use paths built at run time and are not named here.",
     "57 writes and 112 reads go to a path their caller passes, not to this repository.",
     "5 writes and 4 reads go to the home directory (.backpropagate/, .cache/ and AppData/), not to this repository.",
@@ -696,9 +726,9 @@
   ],
   "summary": null,
   "summaryFrom": null,
-  "testFiles": 193,
+  "testFiles": 195,
   "testedBy": {
-    "backpropagate": 180,
+    "backpropagate": 182,
     "bin": 0,
     "docker": 1,
     "scripts": 4

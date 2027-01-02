@@ -18,7 +18,8 @@ import reflex as rx
 FIELD_STYLE: dict[str, str] = {
     "border_radius": "var(--bp-r-md)",
     "background": "var(--bp-field-bg)",
-    "height": "38px",
+    "min_height": "38px",
+    "height": "auto",
 }
 
 

@@ -83,6 +83,7 @@ def BpHeader() -> rx.Component:
             ),
             gap="var(--space-3)",
             align="center",
+            wrap="wrap",
         ),
         rx.spacer(),
         # Right: run_id (when present) · theme toggle · gh link
@@ -168,11 +169,16 @@ def BpHeader() -> rx.Component:
             ),
             gap="var(--space-2)",
             align="center",
+            wrap="wrap",
         ),
         padding_x="24px",
-        height="60px",
+        padding_y="var(--space-2)",
+        min_height="60px",
         align="center",
+        gap="var(--space-2)",
+        wrap="wrap",
         width="100%",
+        class_name="bp-header",
         style={
             "background": "var(--bp-surface)",
             "border_bottom": "1px solid var(--bp-border)",
@@ -225,7 +231,7 @@ def _nav_link(key: str, label: str, href: str, icon_name: str, active_key: str) 
         ),
         href=href,
         underline="none",
-        width="100%",
+        class_name="bp-nav-link",
         aria_current="page" if is_active else None,
     )
 
@@ -247,20 +253,16 @@ def BpLeftNav(active: str = "train") -> rx.Component:
     return rx.flex(
         rx.flex(
             *(_nav_link(key, label, href, icon, active) for key, label, href, icon in _NAV_ITEMS),
-            direction="column",
             gap="var(--space-1)",
             width="100%",
+            class_name="bp-left-nav-list",
         ),
-        rx.spacer(),
+        rx.spacer(class_name="bp-left-nav-spacer"),
         direction="column",
-        width="208px",
         padding="var(--space-4)",
-        height="100%",
+        class_name="bp-left-nav",
         style={
             "background": "var(--bp-surface)",
-            "border_right": "1px solid var(--bp-border)",
-            "flex_shrink": "0",
-            "overflow_y": "auto",
         },
         # FRONTEND-B-014-EXTENDED (Stage C accessibility): landmark role so
         # screen readers + keyboard users can jump straight to the primary
@@ -487,6 +489,7 @@ def BpSideRail() -> rx.Component:
                 direction="row",
                 gap="var(--space-3)",
                 align="center",
+                wrap="wrap",
                 width="100%",
             ),
         ),
@@ -511,14 +514,8 @@ def BpSideRail() -> rx.Component:
         ),
         direction="column",
         gap="var(--space-3)",
-        width="300px",
         padding="var(--space-4)",
-        height="100%",
-        style={
-            "border_left": "1px solid var(--bp-border)",
-            "overflow_y": "auto",
-            "flex_shrink": "0",
-        },
+        class_name="bp-side-rail",
         # FRONTEND-B-014-EXTENDED (Stage C accessibility): landmark role so
         # screen reader users can jump to the live-run sidebar. "Complementary"
         # is the canonical HTML landmark for related-but-secondary content
@@ -568,6 +565,7 @@ def BpFooter() -> rx.Component:
             ),
             gap="var(--space-2)",
             align="center",
+            wrap="wrap",
         ),
         rx.spacer(),
         # Center: auth-mode badge (FRONTEND-F-FOOTER-AUTH-BADGE, Stage C)
@@ -598,11 +596,16 @@ def BpFooter() -> rx.Component:
             ),
             gap="var(--space-3)",
             align="center",
+            wrap="wrap",
         ),
         padding_x="20px",
-        height="32px",
+        padding_y="var(--space-2)",
+        min_height="32px",
         align="center",
+        gap="var(--space-2)",
+        wrap="wrap",
         width="100%",
+        class_name="bp-footer",
         style={
             "background": "var(--bp-surface)",
             "border_top": "1px solid var(--bp-border)",

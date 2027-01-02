@@ -38,7 +38,7 @@ from backpropagate.ui_state import RunDetailState
 from ..chrome import BpFooter, BpHeader, BpLeftNav, BpSideRail
 from ..components.error_callout import BpErrorCallout
 from ..components.loss_chart import BpLossChart
-from ..components.page import table_row
+from ..components.page import table_row, table_scroll_container
 
 
 def _label(text: str) -> rx.Component:
@@ -104,6 +104,7 @@ def _metadata_header() -> rx.Component:
             ),
             direction="row",
             align="center",
+            wrap="wrap",
             gap="var(--space-3)",
         ),
         rx.grid(
@@ -120,9 +121,9 @@ def _metadata_header() -> rx.Component:
                 # and the full path never ships in the WS state bundle.
                 _value(RunDetailState.checkpoint_path_display),
                 direction="column",
-                style={"grid_column": "1 / span 2"},
+                style={"grid_column": "1 / -1"},
             ),
-            columns="1fr 1fr",
+            columns=rx.breakpoints(initial="1", sm="2"),
             gap="var(--space-3)",
             width="100%",
         ),
@@ -159,7 +160,7 @@ def _hyperparam_table() -> rx.Component:
                 size="1",
                 style={"color": "var(--bp-muted)"},
             ),
-            rx.flex(
+            table_scroll_container(
                 table_row(
                     rx.text("Key", style=eyebrow),
                     rx.text("Value", style=eyebrow),
@@ -202,9 +203,8 @@ def _hyperparam_table() -> rx.Component:
                         style={"border_bottom": "1px solid var(--bp-border)"},
                     ),
                 ),
-                role="table", aria_label="Hyperparameters",
-                direction="column",
-                width="100%",
+                label="Hyperparameters",
+                min_width="420px",
             ),
         ),
         direction="column",
@@ -275,7 +275,7 @@ def _checkpoint_list() -> rx.Component:
                 size="1",
                 style={"color": "var(--bp-muted)"},
             ),
-            rx.flex(
+            table_scroll_container(
                 table_row(
                     rx.text("Name", style=eyebrow),
                     rx.text("Size", style=eyebrow),
@@ -327,9 +327,8 @@ def _checkpoint_list() -> rx.Component:
                         style={"border_bottom": "1px solid var(--bp-border)"},
                     ),
                 ),
-                role="table", aria_label="Checkpoints",
-                direction="column",
-                width="100%",
+                label="Checkpoints",
+                min_width="460px",
             ),
         ),
         direction="column",
@@ -460,6 +459,7 @@ def _action_panel() -> rx.Component:
                 gap="var(--space-2)",
                 width="100%",
                 align="center",
+                wrap="wrap",
             ),
             direction="column",
             gap="var(--space-1)",
@@ -546,6 +546,7 @@ def _action_panel() -> rx.Component:
                     direction="row",
                     gap="var(--space-2)",
                     align="center",
+                    wrap="wrap",
                     padding="var(--space-3)",
                     style={
                         "background": "var(--bp-surface-2)",
@@ -753,18 +754,21 @@ def run_detail_page() -> rx.Component:
                 ),
                 role="main", id="bp-content", tab_index=-1,
                 flex_grow="1",
-                style={"height": "100%"},
+                class_name="bp-shell-main",
+                style={"min_width": "0", "min_height": "0"},
                 type="auto",
                 scrollbars="vertical",
             ),
             BpSideRail(),
             flex_grow="1",
             width="100%",
-            style={"overflow": "hidden", "min_height": "0"},
+            class_name="bp-shell-body",
+            style={"min_height": "0", "min_width": "0"},
         ),
         BpFooter(),
         direction="column",
-        height="100vh",
+        min_height="100vh",
         width="100%",
-        style={"background": "var(--bp-bg)"},
+        class_name="bp-shell",
+        style={"background": "var(--bp-bg)", "overflow_x": "clip"},
     )

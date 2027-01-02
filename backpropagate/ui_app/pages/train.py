@@ -65,7 +65,7 @@ def _start_stop_button() -> rx.Component:
             size="3",
             on_click=TrainState.stop_training,
             disabled=TrainState.stop_requested,
-            style={"border_radius": "var(--bp-r-pill)", "min_width": "170px"},
+            style={"border_radius": "var(--bp-r-pill)", "min_width": "170px", "max_width": "100%"},
             aria_label="Stop and save checkpoint",
         ),
         rx.button(
@@ -74,7 +74,7 @@ def _start_stop_button() -> rx.Component:
             color_scheme="teal",
             size="3",
             disabled=TrainState.form_disabled,
-            style={"border_radius": "var(--bp-r-pill)", "min_width": "170px"},
+            style={"border_radius": "var(--bp-r-pill)", "min_width": "170px", "max_width": "100%"},
             on_click=TrainState.start_training,
             aria_label="Start training",
         ),

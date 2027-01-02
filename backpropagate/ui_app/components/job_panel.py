@@ -368,6 +368,8 @@ def _loss_chart_card() -> rx.Component:
                     style={"color": "var(--bp-muted)", "font_size": "11px"},
                 ),
                 align="baseline",
+                wrap="wrap",
+                gap="var(--space-2)",
                 width="100%",
             ),
             rx.box(
